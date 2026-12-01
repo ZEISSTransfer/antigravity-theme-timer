@@ -14,11 +14,12 @@
 - **绝不触碰 Windows 系统主题**：通过 Antigravity 内部主题状态链路切换，其他软件白天依然可以保持深色。
 - **灵活的日/夜时间表**：支持自定义白天切浅色时间（默认 `08:00`）与夜间切深色时间（默认 `23:00`），原生支持跨午夜区间（如 `23:00–08:00`）以及倒置区间。
 - **日/夜目标主题预设选择**：可选择 `Current Light/Dark Preset`（仅切明暗模式，保留你自己的自定义配色），或指定具体预设主题（`Default Light`、`Default Dark`、`Everforest`、`Nord`、`Catppuccin`、`Dracula`、`Tokyo Night`、`One Dark Pro`、`Solarized`、`Monokai`、`Gruvbox Material`、`Vesper`，并自动识别已启用的插件主题）。
-- **启动 / 唤醒自动补检**：软件启动、窗口重新激活、休眠唤醒及每 30 秒轮询都会自动核对当前时段，即使凌晨才打开软件也会立刻切到夜间主题，不漏触发。
-- **手动覆盖保护（Manual Override Protection）**：开启后，若你在当前时段内通过原生控件手动切换了其他主题，自动切换将暂停直到**下一个预定切换时间点**恢复，并在面板中显示状态（例如 `Paused until 08:00 (manual override)`），同时提供一键恢复按钮。
+- **精准边界定时 & 并行冷启动补检**：采用单次精准切点 `setTimeout`（支持夏令时回拨防空转、15 分钟低频漂移校正、禁用时 0 后台唤醒）替代高频 30 秒轮询；冷启动并行加载配置与探测内部主题提供器，配合窗口聚焦 / 可见性 / 休眠唤醒补检，凌晨打开软件也能立刻切到夜间主题。
+- **极低常驻开销**：将设置页路由探测与面板刷新解耦，基于窄域 `.max-w-2xl` / `h3` 原生锚点缓存与差量 DOM 更新（对话流式输出时 0 次全页查询、目录未变时 0 次 `<option>` 重建），并对内置预设表与样式采用紧凑结构。
+- **手动覆盖保护（Manual Override Protection）**：基于预期回执匹配（并区分启动期 hydration 同步与真实用户输入），若你在当前时段内通过原生控件手动切换了其他主题，自动切换将暂停直到**下一个预定切换时间点**恢复，并在面板中显示状态（例如 `Paused until 08:00 (manual override)`），同时提供一键恢复按钮。
 - **一键立即切换（Switch Now）**：面板内提供快捷翻转按钮，在设定的日/夜主题间一键切换，并与手动覆盖保护智能联动。
 - **零外部依赖**：核心逻辑采用纯原生 JavaScript，安装/检查/卸载脚本采用纯 Windows PowerShell（无需 Node.js、Python、Webpack/Vite 或 `asar` 工具）。
-- **完全可逆且幂等**：修改前先对 `resources\app.asar` 创建字节级原始备份（`.bak`），卸载 100% 字节级还原；客户端自动更新覆盖后，重跑一次安装脚本即可干净重挂，绝不重复注入。
+- **完全可逆且原子提交**：修改前先对 `resources\app.asar` 创建字节级原始备份（`.bak`），先校验临时归档完整性再通过同卷原子 `File.Replace` 提交，并在备份缺失/污染或归档截断时安全中止；客户端自动更新覆盖后，重跑一次安装脚本即可干净重挂，绝不重复注入。
 
 ---
 
@@ -115,9 +116,9 @@ antigravity-theme-timer/
 
 ## 实现原理
 
-1. **纯 PowerShell 级 ASAR 精确修补**：`install.ps1` 直接用 PowerShell/.NET 解析 `resources\app.asar` 文件头，先备份完整原文件为 `resources\app.asar.bak`，仅向内部的 `dist/preload.js` 末尾追加带起止标记（`// === ANTIGRAVITY-THEME-TIMER-START ===` / `// === ANTIGRAVITY-THEME-TIMER-END ===`）的自包含加载段，并同步重算其 SHA-256 块完整性元数据。
-2. **受限作用域的主世界注入**：仅在本地 Antigravity 主窗口（自动跳过 SSH 远端窗口与嵌入式 Webview）中，通过 Electron `webFrame.executeJavaScript` 安全加载 `src/theme-timer.js`。
-3. **官方主题状态桥接**：运行时接入 Antigravity 内部的 `SettingsSyncedStateProvider`（`themeModeProvider` 与 `customThemeSeedsProvider`）以及 `window.nativeStorage`。即使当前未打开 `Settings > Appearance` 页面，也能实时完成主题切换，并同步刷新 CSS 变量、代码高亮、Windows 标题栏配色及客户端本地配置。
+1. **纯 PowerShell 级原子 ASAR 修补**：`install.ps1` 使用 `.IndexOfAny` 快速扫描并单次复用 `resources\app.asar` 文件头，先备份完整原文件为 `resources\app.asar.bak`，采用最小合法 JS 字符串转义封装加载段（规避 PowerShell 5.1 `ConvertTo-Json` 冗余转义膨胀），重算 SHA-256 块完整性元数据，先校验临时归档完整性再通过同卷 `File.Replace` 原子替换，并对截断归档与污染备份做严格防护。
+2. **受限作用域的主世界注入**：非目标窗口（SSH 远端窗口与嵌入式 Webview）在加载 Electron API 前即短路返回，仅在本地 Antigravity 主窗口中通过 `webFrame.executeJavaScript` 加载 `src/theme-timer.js`。
+3. **官方主题状态桥接与低开销渲染**：运行时并行加载持久化配置并通过 `O(1)` 队列指针遍历 React Fiber 接入 `SettingsSyncedStateProvider`（`themeModeProvider` 与 `customThemeSeedsProvider`）。精准边界定时器与预期回执保护确保未打开 `Settings > Appearance` 时也能实时精准切换，并同步刷新 CSS 变量、代码高亮、Windows 标题栏配色及客户端本地配置；打开设置页时通过原生锚点缓存与差量更新保持流畅。
 4. **跨动态端口持久化**：由于 Antigravity 每次启动都会为本地服务分配随机端口（`127.0.0.1:<port>`），纯 `localStorage` 会随重启失效；本项目采用独立命名空间键 `antigravity.themeTimer.v1` 持久化至 `window.nativeStorage`（`%APPDATA%\antigravity\app_storage.json`），并以 `localStorage` 作为会话热缓存，确保重启与多窗口下配置不丢失、不与原生键值冲突。
 
 ---

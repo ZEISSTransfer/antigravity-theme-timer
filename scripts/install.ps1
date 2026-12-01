@@ -107,36 +107,11 @@ function Assert-AntigravityNotRunning {
     throw "Antigravity is currently running ($($running.Count) process(es)). Please close Antigravity completely first, or re-run with -ForceClose."
 }
 
-function Read-AsarHeader {
-    param([string]$AsarPath)
-    $fs = [System.IO.File]::OpenRead($AsarPath)
-    try {
-        $br = New-Object System.IO.BinaryReader($fs)
-        $p1 = $br.ReadUInt32()
-        $headerSize = $br.ReadUInt32()
-        $p3 = $br.ReadUInt32()
-        $jsonLen = $br.ReadUInt32()
-        if ($p1 -ne 4 -or $jsonLen -le 0 -or $headerSize -lt ($jsonLen + 8)) {
-            throw "Invalid ASAR header in $AsarPath"
-        }
-        $jsonBytes = $br.ReadBytes($jsonLen)
-        $dataOffset = [int64](8 + $headerSize)
-        return @{
-            HeaderJson = [System.Text.Encoding]::UTF8.GetString($jsonBytes)
-            DataOffset = $dataOffset
-            FileLength = $fs.Length
-            PayloadLen = $fs.Length - $dataOffset
-        }
-    } finally {
-        $fs.Close()
-    }
-}
-
 function Find-JsonObjectSpan {
     <#
     .SYNOPSIS
-        Finds the exact [startIndex, endIndex] (inclusive) of the JSON object value for a given
-        property name inside a JSON slice, respecting strings and escape sequences.
+        Finds the exact [Start, End] (inclusive) of the JSON object value for a key at depth 1
+        inside a JSON slice, using native .NET IndexOfAny for fast string/brace scanning.
     #>
     param(
         [string]$Json,
@@ -146,108 +121,164 @@ function Find-JsonObjectSpan {
     )
 
     $token = '"' + $KeyName + '"'
+    $outerChars = [char[]]@('"', '{', '}')
+    $strChars   = [char[]]@('\', '"')
     $i = $SearchStart
     $depth = 0
-    $inStr = $false
-    $escaped = $false
 
     while ($i -le $SearchEnd) {
-        $ch = $Json[$i]
-        if ($inStr) {
-            if ($escaped) {
-                $escaped = $false
-            } elseif ($ch -eq '\') {
-                $escaped = $true
-            } elseif ($ch -eq '"') {
-                $inStr = $false
-            }
+        $next = $Json.IndexOfAny($outerChars, $i, $SearchEnd - $i + 1)
+        if ($next -lt 0) { break }
+        $ch = $Json[$next]
+        $i = $next
+
+        if ($ch -eq '{') {
+            $depth++
             $i++
             continue
         }
-
-        if ($ch -eq '"') {
-            # At depth 1 inside current object, check if this key matches
-            if ($depth -eq 1 -and ($i + $token.Length) -le $SearchEnd) {
-                if ($Json.Substring($i, $token.Length) -eq $token) {
-                    $j = $i + $token.Length
-                    while ($j -le $SearchEnd -and [char]::IsWhiteSpace($Json[$j])) { $j++ }
-                    if ($j -le $SearchEnd -and $Json[$j] -eq ':') {
-                        $j++
-                        while ($j -le $SearchEnd -and [char]::IsWhiteSpace($Json[$j])) { $j++ }
-                        if ($j -le $SearchEnd -and $Json[$j] -eq '{') {
-                            $objStart = $j
-                            $objDepth = 0
-                            $objStr = $false
-                            $objEsc = $false
-                            while ($j -le $SearchEnd) {
-                                $c2 = $Json[$j]
-                                if ($objStr) {
-                                    if ($objEsc) { $objEsc = $false }
-                                    elseif ($c2 -eq '\') { $objEsc = $true }
-                                    elseif ($c2 -eq '"') { $objStr = $false }
-                                } else {
-                                    if ($c2 -eq '"') { $objStr = $true }
-                                    elseif ($c2 -eq '{') { $objDepth++ }
-                                    elseif ($c2 -eq '}') {
-                                        $objDepth--
-                                        if ($objDepth -eq 0) {
-                                            return @{ Start = $objStart; End = $j }
-                                        }
-                                    }
-                                }
-                                $j++
-                            }
-                            throw "Unterminated JSON object for key '$KeyName'"
-                        }
-                    }
-                }
-            }
-            $inStr = $true
-            $i++
-            continue
-        }
-
-        if ($ch -eq '{') { $depth++ }
-        elseif ($ch -eq '}') {
+        if ($ch -eq '}') {
             $depth--
             if ($depth -le 0) { break }
+            $i++
+            continue
         }
+
+        # At depth 1 inside current object, check if this string token is the target key
+        if ($depth -eq 1 -and ($i + $token.Length - 1) -le $SearchEnd -and
+            [string]::CompareOrdinal($Json, $i, $token, 0, $token.Length) -eq 0) {
+            $j = $i + $token.Length
+            while ($j -le $SearchEnd -and [char]::IsWhiteSpace($Json[$j])) { $j++ }
+            if ($j -le $SearchEnd -and $Json[$j] -eq ':') {
+                $j++
+                while ($j -le $SearchEnd -and [char]::IsWhiteSpace($Json[$j])) { $j++ }
+                if ($j -le $SearchEnd -and $Json[$j] -eq '{') {
+                    $objStart = $j
+                    $objDepth = 1
+                    $j++
+                    while ($j -le $SearchEnd -and $objDepth -gt 0) {
+                        $k = $Json.IndexOfAny($outerChars, $j, $SearchEnd - $j + 1)
+                        if ($k -lt 0) { break }
+                        $c2 = $Json[$k]
+                        if ($c2 -eq '{') {
+                            $objDepth++
+                            $j = $k + 1
+                        } elseif ($c2 -eq '}') {
+                            $objDepth--
+                            if ($objDepth -eq 0) {
+                                return @{ Start = $objStart; End = $k }
+                            }
+                            $j = $k + 1
+                        } else {
+                            $j = $k + 1
+                            while ($j -le $SearchEnd) {
+                                $s = $Json.IndexOfAny($strChars, $j, $SearchEnd - $j + 1)
+                                if ($s -lt 0) { $j = $SearchEnd + 1; break }
+                                if ($Json[$s] -eq '\') {
+                                    $j = $s + 2
+                                } else {
+                                    $j = $s + 1
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    throw "Unterminated JSON object for key '$KeyName'"
+                }
+            }
+        }
+
+        # Skip JSON string literal
         $i++
+        while ($i -le $SearchEnd) {
+            $s = $Json.IndexOfAny($strChars, $i, $SearchEnd - $i + 1)
+            if ($s -lt 0) { $i = $SearchEnd + 1; break }
+            if ($Json[$s] -eq '\') {
+                $i = $s + 2
+            } else {
+                $i = $s + 1
+                break
+            }
+        }
     }
 
-    throw "JSON key '$KeyName' not found in ASAR header"
+    return $null
 }
 
 function Get-PreloadEntryInfo {
     param([string]$HeaderJson)
     $rootFiles = Find-JsonObjectSpan -Json $HeaderJson -SearchStart 0 -SearchEnd ($HeaderJson.Length - 1) -KeyName 'files'
+    if (-not $rootFiles) { throw "JSON key 'files' not found in ASAR header" }
     $distObj   = Find-JsonObjectSpan -Json $HeaderJson -SearchStart $rootFiles.Start -SearchEnd $rootFiles.End -KeyName 'dist'
+    if (-not $distObj)   { throw "JSON key 'dist' not found in ASAR header" }
     $distFiles = Find-JsonObjectSpan -Json $HeaderJson -SearchStart $distObj.Start -SearchEnd $distObj.End -KeyName 'files'
+    if (-not $distFiles) { throw "JSON key 'dist/files' not found in ASAR header" }
     $preload   = Find-JsonObjectSpan -Json $HeaderJson -SearchStart $distFiles.Start -SearchEnd $distFiles.End -KeyName 'preload.js'
+    if (-not $preload)   { throw "JSON key 'dist/preload.js' not found in ASAR header" }
 
     $entryJson = $HeaderJson.Substring($preload.Start, $preload.End - $preload.Start + 1)
     $parsed = $entryJson | ConvertFrom-Json
     return @{
-        Span   = $preload
-        Size   = [int]$parsed.size
-        Offset = [int64]$parsed.offset
+        Span         = $preload
+        Size         = [int]$parsed.size
+        Offset       = [int64]$parsed.offset
         HasIntegrity = ($null -ne $parsed.PSObject.Properties['integrity'])
     }
 }
 
-function Read-PreloadText {
-    param([string]$AsarPath, [hashtable]$AsarInfo, [hashtable]$EntryInfo)
+function Read-AsarPreloadSnapshot {
+    <#
+    .SYNOPSIS
+        Opens an ASAR archive once to read its header metadata, dist/preload.js entry, and text.
+    #>
+    param([string]$AsarPath)
     $fs = [System.IO.File]::OpenRead($AsarPath)
     try {
-        $null = $fs.Seek($AsarInfo.DataOffset + $EntryInfo.Offset, [System.IO.SeekOrigin]::Begin)
-        $buf = New-Object byte[] $EntryInfo.Size
+        $br = New-Object System.IO.BinaryReader($fs)
+        $p1 = $br.ReadUInt32()
+        $headerSize = $br.ReadUInt32()
+        $null = $br.ReadUInt32()
+        $jsonLen = $br.ReadUInt32()
+        if ($p1 -ne 4 -or $jsonLen -le 0 -or $headerSize -lt ($jsonLen + 8)) {
+            throw "Invalid ASAR header in $AsarPath"
+        }
+        $jsonBytes = $br.ReadBytes($jsonLen)
+        if ($jsonBytes.Length -ne $jsonLen) {
+            throw "Truncated ASAR header in $AsarPath"
+        }
+        $headerJson = [System.Text.Encoding]::UTF8.GetString($jsonBytes)
+        $dataOffset = [int64](8 + $headerSize)
+        if ($dataOffset -gt $fs.Length) {
+            throw "Truncated ASAR payload in $AsarPath"
+        }
+        $entryInfo = Get-PreloadEntryInfo -HeaderJson $headerJson
+        if ($entryInfo.Offset -lt 0 -or $entryInfo.Size -lt 0 -or ($dataOffset + $entryInfo.Offset + $entryInfo.Size) -gt $fs.Length) {
+            throw "Truncated or out-of-range dist/preload.js entry in $AsarPath"
+        }
+
+        $null = $fs.Seek($dataOffset + $entryInfo.Offset, [System.IO.SeekOrigin]::Begin)
+        $buf = New-Object byte[] $entryInfo.Size
         $read = 0
-        while ($read -lt $EntryInfo.Size) {
-            $n = $fs.Read($buf, $read, $EntryInfo.Size - $read)
+        while ($read -lt $entryInfo.Size) {
+            $n = $fs.Read($buf, $read, $entryInfo.Size - $read)
             if ($n -le 0) { break }
             $read += $n
         }
-        return [System.Text.Encoding]::UTF8.GetString($buf)
+        if ($read -ne $entryInfo.Size) {
+            throw "Short read while reading dist/preload.js in $AsarPath (expected $($entryInfo.Size) B, got $read B)"
+        }
+        $preloadText = [System.Text.Encoding]::UTF8.GetString($buf)
+
+        return @{
+            Path        = $AsarPath
+            HeaderJson  = $headerJson
+            DataOffset  = $dataOffset
+            FileLength  = $fs.Length
+            PayloadLen  = $fs.Length - $dataOffset
+            Entry       = $entryInfo
+            PreloadText = $preloadText
+            IsPatched   = $preloadText.Contains($MARKER_START)
+        }
     } finally {
         $fs.Close()
     }
@@ -273,7 +304,7 @@ function Build-PreloadEntryJson {
     $fullHash = Get-Sha256Hex -Bytes $Bytes
     $blocks = New-Object System.Collections.Generic.List[string]
     if ($Bytes.Length -eq 0) {
-        $blocks.Add($fullHash)
+        $blocks.Add('"' + $fullHash + '"')
     } else {
         $pos = 0
         while ($pos -lt $Bytes.Length) {
@@ -286,16 +317,49 @@ function Build-PreloadEntryJson {
     return "{`"size`":$Size,`"offset`":`"$Offset`",`"integrity`":{`"algorithm`":`"SHA256`",`"hash`":`"$fullHash`",`"blockSize`":$BLOCK_SIZE,`"blocks`":$blocksJson}}"
 }
 
+function ConvertTo-JsStringLiteral {
+    <#
+    .SYNOPSIS
+        Encodes text as a minimal valid JS double-quoted string literal, avoiding Windows
+        PowerShell 5.1 ConvertTo-Json's unnecessary \u0027 / \u003c / \u003e / \u0026 bloat.
+    #>
+    param([string]$Text)
+    $sb = New-Object System.Text.StringBuilder ($Text.Length + 64)
+    $null = $sb.Append('"')
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        $ch = $Text[$i]
+        $code = [int]$ch
+        switch ($code) {
+            0x5C   { $null = $sb.Append('\\') }
+            0x22   { $null = $sb.Append('\"') }
+            0x0A   { $null = $sb.Append('\n') }
+            0x0D   { $null = $sb.Append('\r') }
+            0x09   { $null = $sb.Append('\t') }
+            0x08   { $null = $sb.Append('\b') }
+            0x0C   { $null = $sb.Append('\f') }
+            0x2028 { $null = $sb.Append('\u2028') }
+            0x2029 { $null = $sb.Append('\u2029') }
+            default {
+                if ($code -lt 0x20) {
+                    $null = $sb.Append('\u' + $code.ToString('x4'))
+                } else {
+                    $null = $sb.Append($ch)
+                }
+            }
+        }
+    }
+    $null = $sb.Append('"')
+    return $sb.ToString()
+}
+
 function Build-LoaderSnippet {
     param([string]$TimerJsContent)
-    # ConvertTo-Json produces a valid double-quoted JS string literal for the runtime payload
-    $escapedPayload = $TimerJsContent | ConvertTo-Json -Compress
+    $escapedPayload = ConvertTo-JsStringLiteral -Text $TimerJsContent
     return @"
 
 $MARKER_START
 (() => {
   try {
-    const _el = require('electron');
     const _argv = Array.isArray(process?.argv) ? process.argv : [];
     if (_argv.includes('--agy-backend=ssh')) return;
     const _g = globalThis;
@@ -303,6 +367,7 @@ $MARKER_START
     const _proto = _g.location?.protocol || '';
     if (_g.location && (!/^https?:$/.test(_proto) || (_host !== '127.0.0.1' && _host !== 'localhost'))) return;
     if (_g.top && _g.self && _g.top !== _g.self) return;
+    const _el = require('electron');
     const _src = $escapedPayload;
     const _run = () => {
       try {
@@ -324,33 +389,34 @@ $MARKER_END
 
 function Write-PatchedAsar {
     param(
-        [string]$SourceCleanAsar,
+        [hashtable]$BaselineSnapshot,
         [string]$TargetAsar,
         [string]$TimerJsContent
     )
 
-    $asarInfo  = Read-AsarHeader -AsarPath $SourceCleanAsar
-    $entryInfo = Get-PreloadEntryInfo -HeaderJson $asarInfo.HeaderJson
-    $preload   = Read-PreloadText -AsarPath $SourceCleanAsar -AsarInfo $asarInfo -EntryInfo $entryInfo
+    $entryInfo = $BaselineSnapshot.Entry
+    $preload   = $BaselineSnapshot.PreloadText
 
     # Strip any prior marked block defensively to guarantee idempotency
     $pattern = '(?s)\r?\n?' + [regex]::Escape($MARKER_START) + '.*?' + [regex]::Escape($MARKER_END) + '\r?\n?'
     $cleanPreload = [regex]::Replace($preload, $pattern, '')
 
-    $patchedPreload = $cleanPreload + (Build-LoaderSnippet -TimerJsContent $TimerJsContent)
+    $snippet        = Build-LoaderSnippet -TimerJsContent $TimerJsContent
+    $patchedPreload = $cleanPreload + $snippet
     $patchedBytes   = [System.Text.Encoding]::UTF8.GetBytes($patchedPreload)
+    $snippetBytes   = [System.Text.Encoding]::UTF8.GetByteCount($snippet)
 
     # Append patched dist/preload.js at end of original payload (leaves all other offsets untouched)
-    $newOffset = $asarInfo.PayloadLen
+    $newOffset = $BaselineSnapshot.PayloadLen
     $newEntryJson = Build-PreloadEntryJson `
         -Size $patchedBytes.Length `
         -Offset $newOffset `
         -Bytes $patchedBytes `
         -IncludeIntegrity $entryInfo.HasIntegrity
 
-    $newHeaderJson = $asarInfo.HeaderJson.Substring(0, $entryInfo.Span.Start) +
+    $newHeaderJson = $BaselineSnapshot.HeaderJson.Substring(0, $entryInfo.Span.Start) +
         $newEntryJson +
-        $asarInfo.HeaderJson.Substring($entryInfo.Span.End + 1)
+        $BaselineSnapshot.HeaderJson.Substring($entryInfo.Span.End + 1)
 
     $newHeaderBytes = [System.Text.Encoding]::UTF8.GetBytes($newHeaderJson)
     $padLen         = (4 - ($newHeaderBytes.Length % 4)) % 4
@@ -372,10 +438,10 @@ function Write-PatchedAsar {
             }
             $bw.Flush()
 
-            # Stream original payload directly from clean source ASAR
-            $inFs = [System.IO.File]::OpenRead($SourceCleanAsar)
+            # Stream original payload directly from clean baseline ASAR
+            $inFs = [System.IO.File]::OpenRead($BaselineSnapshot.Path)
             try {
-                $null = $inFs.Seek($asarInfo.DataOffset, [System.IO.SeekOrigin]::Begin)
+                $null = $inFs.Seek($BaselineSnapshot.DataOffset, [System.IO.SeekOrigin]::Begin)
                 $inFs.CopyTo($outFs)
             } finally {
                 $inFs.Close()
@@ -387,7 +453,18 @@ function Write-PatchedAsar {
             $outFs.Close()
         }
 
-        [System.IO.File]::Copy($tmpPath, $TargetAsar, $true)
+        # Verify temp candidate BEFORE replacing live app.asar
+        $verify = Read-AsarPreloadSnapshot -AsarPath $tmpPath
+        if (-not ($verify.PreloadText.Contains($MARKER_START) -and
+                  $verify.PreloadText.Contains($MARKER_END) -and
+                  $verify.Entry.Size -eq $patchedBytes.Length)) {
+            throw "Verification failed: patched temp archive did not pass integrity check."
+        }
+
+        # Same-volume atomic replace; abort without destructive overwrite if replace fails
+        [System.IO.File]::Replace($tmpPath, $TargetAsar, [NullString]::Value)
+
+        return $snippetBytes
     } finally {
         if (Test-Path -LiteralPath $tmpPath) {
             Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
@@ -413,54 +490,47 @@ try {
     Write-Host "[*] Antigravity directory : $agDir" -ForegroundColor Cyan
     Assert-AntigravityNotRunning -TargetDir $agDir -AllowClose:$ForceClose
 
-    # Inspect current app.asar to determine fresh install / upgrade / post-update re-install
-    $curInfo   = Read-AsarHeader -AsarPath $asarPath
-    $curEntry  = Get-PreloadEntryInfo -HeaderJson $curInfo.HeaderJson
-    $curText   = Read-PreloadText -AsarPath $asarPath -AsarInfo $curInfo -EntryInfo $curEntry
-    $isPatched = $curText.Contains($MARKER_START)
+    # Inspect current app.asar once to determine fresh install / upgrade / post-update re-install
+    $curSnap = Read-AsarPreloadSnapshot -AsarPath $asarPath
 
-    if (-not $isPatched) {
+    if (-not $curSnap.IsPatched) {
         if (Test-Path -LiteralPath $bakPath) {
             Write-Host "[*] Detected clean app.asar (likely updated by Antigravity). Refreshing backup..." -ForegroundColor Yellow
         } else {
             Write-Host "[*] Creating byte-exact original backup: resources\app.asar.bak" -ForegroundColor Cyan
         }
         [System.IO.File]::Copy($asarPath, $bakPath, $true)
+        # Reuse already-parsed metadata while reading bytes from the clean backup
+        $baselineSnap = @{
+            Path        = $bakPath
+            HeaderJson  = $curSnap.HeaderJson
+            DataOffset  = $curSnap.DataOffset
+            FileLength  = $curSnap.FileLength
+            PayloadLen  = $curSnap.PayloadLen
+            Entry       = $curSnap.Entry
+            PreloadText = $curSnap.PreloadText
+            IsPatched   = $false
+        }
     } else {
         if (-not (Test-Path -LiteralPath $bakPath)) {
-            Write-Host "[!] app.asar is already patched, but app.asar.bak is missing. Re-patching cleanly in place." -ForegroundColor Yellow
-        } else {
-            # Verify backup is clean before using it as baseline
-            $bakInfo  = Read-AsarHeader -AsarPath $bakPath
-            $bakEntry = Get-PreloadEntryInfo -HeaderJson $bakInfo.HeaderJson
-            $bakText  = Read-PreloadText -AsarPath $bakPath -AsarInfo $bakInfo -EntryInfo $bakEntry
-            if ($bakText.Contains($MARKER_START)) {
-                Write-Host "[!] Backup contains patch marker; rebuilding cleanly from current file." -ForegroundColor Yellow
-            } else {
-                Write-Host "[*] Existing installation detected. Re-applying cleanly from original backup (idempotent)..." -ForegroundColor Cyan
-            }
+            throw "resources\app.asar is already patched, but resources\app.asar.bak is missing. Refusing to stack another patch on top of a patched archive (which breaks reversibility). Please reinstall/repair Antigravity first."
         }
-    }
-
-    $baselineAsar = if ((Test-Path -LiteralPath $bakPath) -and -not (Read-PreloadText -AsarPath $bakPath -AsarInfo (Read-AsarHeader -AsarPath $bakPath) -EntryInfo (Get-PreloadEntryInfo -HeaderJson (Read-AsarHeader -AsarPath $bakPath).HeaderJson)).Contains($MARKER_START)) {
-        $bakPath
-    } else {
-        $asarPath
+        $bakSnap = Read-AsarPreloadSnapshot -AsarPath $bakPath
+        if ($bakSnap.IsPatched) {
+            throw "resources\app.asar.bak contains a patch marker and is not a clean original backup. Refusing to patch to preserve reversibility. Please reinstall/repair Antigravity first."
+        }
+        Write-Host "[*] Existing installation detected. Re-applying cleanly from original backup (idempotent)..." -ForegroundColor Cyan
+        $baselineSnap = $bakSnap
     }
 
     Write-Host "[*] Patching dist/preload.js inside resources\app.asar..." -ForegroundColor Cyan
-    Write-PatchedAsar -SourceCleanAsar $baselineAsar -TargetAsar $asarPath -TimerJsContent $timerJsContent
-
-    # Verify patch landed cleanly
-    $verifyInfo  = Read-AsarHeader -AsarPath $asarPath
-    $verifyEntry = Get-PreloadEntryInfo -HeaderJson $verifyInfo.HeaderJson
-    $verifyText  = Read-PreloadText -AsarPath $asarPath -AsarInfo $verifyInfo -EntryInfo $verifyEntry
-    if (-not ($verifyText.Contains($MARKER_START) -and $verifyText.Contains($MARKER_END))) {
-        throw "Verification failed: injection markers not found after patching."
-    }
+    $injectedBytes = Write-PatchedAsar `
+        -BaselineSnapshot $baselineSnap `
+        -TargetAsar $asarPath `
+        -TimerJsContent $timerJsContent
 
     Write-Host ""
-    Write-Host "[OK] antigravity-theme-timer installed successfully!" -ForegroundColor Green
+    Write-Host "[OK] antigravity-theme-timer installed successfully! (injected: $injectedBytes B)" -ForegroundColor Green
     Write-Host "     Open Antigravity -> Settings -> Appearance to configure your schedule." -ForegroundColor Green
     Write-Host "     Backup saved at: $bakPath" -ForegroundColor DarkGray
 } catch {

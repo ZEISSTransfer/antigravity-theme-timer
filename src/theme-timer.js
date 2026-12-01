@@ -1,30 +1,23 @@
 /**
- * antigravity-theme-timer — Core Renderer Runtime
- *
- * Seamlessly embeds a native-styled "Scheduled Theme" control panel inside
- * Antigravity 2.0 Desktop's Settings > Appearance page and switches themes
- * automatically on a customizable Day/Night schedule without touching Windows
- * system dark/light mode.
- *
- * License: MIT
+ * antigravity-theme-timer — Core Renderer Runtime (MIT)
+ * Embeds a native-styled Scheduled Theme panel in Antigravity 2.0 Settings > Appearance
+ * and switches Antigravity's theme automatically without modifying Windows system theme.
  */
 (() => {
   'use strict';
 
   const GLOBAL_GUARD = '__antigravityThemeTimerLoaded';
-  if (window[GLOBAL_GUARD]) {
-    return;
-  }
+  if (window[GLOBAL_GUARD]) return;
   window[GLOBAL_GUARD] = true;
 
-  // ---------------------------------------------------------------------------
-  // Constants & Built-in Theme Preset Catalog
-  // ---------------------------------------------------------------------------
   const STORAGE_KEY = 'antigravity.themeTimer.v1';
   const PANEL_ATTR = 'data-agy-theme-timer';
+  const PANEL_ID = 'agy-tt';
   const STYLE_ID = 'agy-theme-timer-styles';
-  const POLL_INTERVAL_MS = 30000;
   const KEEP_PRESET = '__keep__';
+  const DRIFT_CHECK_MS = 15 * 60 * 1000;
+  const PROBE_THROTTLE_MS = 180;
+  const APPEARANCE_DESC = "Configure the agent's visual theme and display preferences.";
 
   const DEFAULT_CONFIG = {
     enabled: true,
@@ -39,345 +32,226 @@
     customPresets: { light: {}, dark: {} },
   };
 
-  // Built-in Antigravity 2.0 theme presets (seeds matching Appearance > Preset)
+  // Ordered keys matching Antigravity customThemeSeedsProvider
+  const SEED_KEYS = [
+    'background',
+    'foregroundOverride',
+    'primary',
+    'primaryForegroundOverride',
+    'codeForegroundOverride',
+  ];
+
+  // Built-in presets: null => native empty seeds, array => ordered SEED_KEYS
   const BUILTIN_PRESETS = {
     light: {
-      'Default Light': null, // Empty seeds -> native Onyx Default Light
-      'Legacy Light': {
-        background: '#F9F9F9',
-        foregroundOverride: '#101010',
-        primary: '#007acc',
-      },
-      Catppuccin: {
-        background: '#EAECF0',
-        foregroundOverride: '#4C4F69',
-        primary: '#8839EF',
-      },
-      Everforest: {
-        background: '#f8f0dc',
-        foregroundOverride: '#5c6a72',
-        primary: '#4e7525',
-        primaryForegroundOverride: '#f8f0dc',
-        codeForegroundOverride: '#2d7a58',
-      },
-      'Gruvbox Material': {
-        background: '#f9f5d7',
-        foregroundOverride: '#4f3829',
-        primary: '#c35e0a',
-      },
-      'One Light': {
-        background: '#F5F5F5',
-        foregroundOverride: '#383A42',
-        primary: '#4078F2',
-      },
-      'Solarized Light': {
-        background: '#FAF4E5',
-        foregroundOverride: '#435155',
-        primary: '#CB4B16',
-      },
+      'Default Light': null,
+      'Legacy Light': ['#F9F9F9', '#101010', '#007acc'],
+      Catppuccin: ['#EAECF0', '#4C4F69', '#8839EF'],
+      Everforest: ['#f8f0dc', '#5c6a72', '#4e7525', '#f8f0dc', '#2d7a58'],
+      'Gruvbox Material': ['#f9f5d7', '#4f3829', '#c35e0a'],
+      'One Light': ['#F5F5F5', '#383A42', '#4078F2'],
+      'Solarized Light': ['#FAF4E5', '#435155', '#CB4B16'],
     },
     dark: {
-      'Default Dark': null, // Empty seeds -> native Onyx Default Dark
-      'Legacy Dark': {
-        background: '#101010',
-        foregroundOverride: '#cccccc',
-        primary: '#007acc',
-      },
-      Catppuccin: {
-        background: '#24273A',
-        foregroundOverride: '#CAD3F5',
-        primary: '#C6A0F6',
-      },
-      Dracula: {
-        background: '#282A36',
-        foregroundOverride: '#F8F8F2',
-        primary: '#BD93F9',
-      },
-      Everforest: {
-        background: '#2d353b',
-        foregroundOverride: '#d3c6aa',
-        primary: '#a7c080',
-        primaryForegroundOverride: '#232a2e',
-        codeForegroundOverride: '#a7c080',
-      },
-      'Gruvbox Material': {
-        background: '#141617',
-        foregroundOverride: '#d4be98',
-        primary: '#e78a4e',
-        primaryForegroundOverride: '#141617',
-        codeForegroundOverride: '#a9b665',
-      },
-      Monokai: {
-        background: '#272822',
-        foregroundOverride: '#F8F8F2',
-        primary: '#F92672',
-      },
-      Nord: {
-        background: '#2E3440',
-        foregroundOverride: '#D8DEE9',
-        primary: '#88C0D0',
-        primaryForegroundOverride: '#2E3440',
-      },
-      'One Dark Pro': {
-        background: '#282C34',
-        foregroundOverride: '#ABB2BF',
-        primary: '#61AFEF',
-      },
-      'Tokyo Night': {
-        background: '#1A1B26',
-        foregroundOverride: '#A9B1D6',
-        primary: '#7AA2F7',
-      },
-      'Solarized Dark': {
-        background: '#002B36',
-        foregroundOverride: '#93A1A1',
-        primary: '#268BD2',
-      },
-      Vesper: {
-        background: '#101010',
-        foregroundOverride: '#FFFFFF',
-        primary: '#FFC799',
-      },
+      'Default Dark': null,
+      'Legacy Dark': ['#101010', '#cccccc', '#007acc'],
+      Catppuccin: ['#24273A', '#CAD3F5', '#C6A0F6'],
+      Dracula: ['#282A36', '#F8F8F2', '#BD93F9'],
+      Everforest: ['#2d353b', '#d3c6aa', '#a7c080', '#232a2e', '#a7c080'],
+      'Gruvbox Material': ['#141617', '#d4be98', '#e78a4e', '#141617', '#a9b665'],
+      Monokai: ['#272822', '#F8F8F2', '#F92672'],
+      Nord: ['#2E3440', '#D8DEE9', '#88C0D0', '#2E3440'],
+      'One Dark Pro': ['#282C34', '#ABB2BF', '#61AFEF'],
+      'Tokyo Night': ['#1A1B26', '#A9B1D6', '#7AA2F7'],
+      'Solarized Dark': ['#002B36', '#93A1A1', '#268BD2'],
+      Vesper: ['#101010', '#FFFFFF', '#FFC799'],
     },
   };
 
-  // ---------------------------------------------------------------------------
-  // Runtime State
-  // ---------------------------------------------------------------------------
+  // Runtime state
   let config = cloneDefaultConfig();
+  let lastSerialized = '';
   let storageReady = false;
-  let providers = null; // { themeModeProvider, customThemeSeedsProvider }
-  let providerSubscriptions = [];
-  let applyingByTimer = false;
-  let applyGuardTimer = null;
+  let providers = null;
+  let providerSubs = [];
+
+  let pendingApply = null; // { mode, seeds, slotMode, expiresAt }
+  let startupDone = false;
+  let startupHydrating = false;
+  let hydrationTimer = null;
+  let stopInputListeners = null;
+  let hydrationRetries = 0;
+
+  let boundaryTimer = null;
   let lastTickMs = Date.now();
-  let uiRenderQueued = false;
-  let discoveredPresets = { light: new Set(), dark: new Set() };
+
+  let mountedContainer = null;
+  let mountedAnchor = null;
+  let mountedPanel = null;
+  let paintQueued = false;
+  let probeTimer = null;
+  let probeRafQueued = false;
+  let containerSyncQueued = false;
+  const discoveredPresets = { light: new Set(), dark: new Set() };
+
+  const hasOwn = Object.prototype.hasOwnProperty;
 
   function cloneDefaultConfig() {
-    return {
-      ...DEFAULT_CONFIG,
-      customPresets: { light: {}, dark: {} },
-    };
+    return { ...DEFAULT_CONFIG, customPresets: { light: {}, dark: {} } };
   }
 
   function log(...args) {
-    try {
-      console.info('[antigravity-theme-timer]', ...args);
-    } catch (_) {}
+    try { console.info('[antigravity-theme-timer]', ...args); } catch (_) {}
   }
 
-  // ---------------------------------------------------------------------------
-  // Time & Schedule Utilities (supports cross-midnight intervals)
-  // ---------------------------------------------------------------------------
-  function isValidTimeStr(str) {
-    return typeof str === 'string' && /^([01]\d|2[0-3]):([0-5]\d)$/.test(str);
+  function nextFrame(fn) {
+    return typeof window.requestAnimationFrame === 'function'
+      ? window.requestAnimationFrame(fn)
+      : setTimeout(fn, 16);
   }
 
-  function parseTimeToMinutes(str, fallback) {
-    const valid = isValidTimeStr(str) ? str : fallback;
-    const [h, m] = valid.split(':').map(Number);
-    return h * 60 + m;
+  // Time & schedule utilities (normal, cross-midnight, and equal-time)
+  const isValidTime = (s) => typeof s === 'string' && /^([01]\d|2[0-3]):([0-5]\d)$/.test(s);
+  const toMinutes = (s) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
+
+  function nextLocalTimestampMs(base, dayOffset, mins) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    let ts = new Date(base.getFullYear(), base.getMonth(), base.getDate() + dayOffset, h, m, 0, 0).getTime();
+    const baseMs = base.getTime();
+    if (ts <= baseMs) {
+      // Handle DST fall-back repeated local clock times (including 30m/60m offsets)
+      for (const shift of [1800000, 3600000]) {
+        const probe = new Date(ts + shift);
+        if (probe.getHours() === h && probe.getMinutes() === m && probe.getTime() > baseMs) {
+          return probe.getTime();
+        }
+      }
+      ts = new Date(base.getFullYear(), base.getMonth(), base.getDate() + dayOffset + 1, h, m, 0, 0).getTime();
+    }
+    return ts;
   }
 
-  function makeLocalDateAt(baseDate, dayOffset, totalMinutes) {
-    const h = Math.floor(totalMinutes / 60);
-    const m = totalMinutes % 60;
-    return new Date(
-      baseDate.getFullYear(),
-      baseDate.getMonth(),
-      baseDate.getDate() + dayOffset,
-      h,
-      m,
-      0,
-      0
-    );
-  }
-
-  /**
-   * Computes current slot ('day' | 'night') and the exact next scheduled
-   * transition timestamp, cleanly supporting both normal (08:00-23:00) and
-   * inverted/cross-midnight schedules.
-   */
   function evaluateSchedule(now = new Date()) {
-    const dayStr = isValidTimeStr(config.dayStart) ? config.dayStart : DEFAULT_CONFIG.dayStart;
-    const nightStr = isValidTimeStr(config.nightStart) ? config.nightStart : DEFAULT_CONFIG.nightStart;
-    const d = parseTimeToMinutes(dayStr, DEFAULT_CONFIG.dayStart);
-    const n = parseTimeToMinutes(nightStr, DEFAULT_CONFIG.nightStart);
+    const dayStr = isValidTime(config.dayStart) ? config.dayStart : DEFAULT_CONFIG.dayStart;
+    const nightStr = isValidTime(config.nightStart) ? config.nightStart : DEFAULT_CONFIG.nightStart;
+    const d = toMinutes(dayStr);
+    const n = toMinutes(nightStr);
     const nowMin = now.getHours() * 60 + now.getMinutes();
 
     if (d === n) {
-      const tomorrow = makeLocalDateAt(now, 1, d);
       return {
         slot: 'day',
         mode: 'light',
         nextSlot: 'day',
         nextTimeStr: dayStr,
-        nextTimestampMs: tomorrow.getTime(),
+        nextTimestampMs: nextLocalTimestampMs(now, nowMin < d ? 0 : 1, d),
         sameTimeWarning: true,
       };
     }
 
-    let isDay;
-    let nextSlot;
-    let nextTimeStr;
-    let nextDate;
-
-    if (d < n) {
-      // Standard daytime window: [dayStart, nightStart), night wraps across midnight
-      isDay = nowMin >= d && nowMin < n;
-      if (isDay) {
-        nextSlot = 'night';
-        nextTimeStr = nightStr;
-        nextDate = makeLocalDateAt(now, 0, n);
-      } else {
-        nextSlot = 'day';
-        nextTimeStr = dayStr;
-        nextDate = makeLocalDateAt(now, nowMin >= n ? 1 : 0, d);
-      }
-    } else {
-      // Inverted window: dayStart > nightStart (day wraps across midnight)
-      isDay = nowMin >= d || nowMin < n;
-      if (isDay) {
-        nextSlot = 'night';
-        nextTimeStr = nightStr;
-        nextDate = makeLocalDateAt(now, nowMin >= d ? 1 : 0, n);
-      } else {
-        nextSlot = 'day';
-        nextTimeStr = dayStr;
-        nextDate = makeLocalDateAt(now, 0, d);
-      }
-    }
+    const isDay = d < n ? nowMin >= d && nowMin < n : nowMin >= d || nowMin < n;
+    const nextSlot = isDay ? 'night' : 'day';
+    const nextTimeStr = isDay ? nightStr : dayStr;
+    const dayOffset = isDay ? (d > n && nowMin >= d ? 1 : 0) : (d < n && nowMin >= n ? 1 : 0);
 
     return {
       slot: isDay ? 'day' : 'night',
       mode: isDay ? 'light' : 'dark',
       nextSlot,
       nextTimeStr,
-      nextTimestampMs: nextDate.getTime(),
+      nextTimestampMs: nextLocalTimestampMs(now, dayOffset, isDay ? n : d),
       sameTimeWarning: false,
     };
   }
 
-  // ---------------------------------------------------------------------------
-  // Persistent Storage (nativeStorage primary + localStorage mirror/fallback)
-  // ---------------------------------------------------------------------------
+  // Persistent storage (nativeStorage primary + localStorage mirror)
   function sanitizeConfig(raw) {
-    const merged = cloneDefaultConfig();
-    if (!raw || typeof raw !== 'object') {
-      return merged;
-    }
-    if (typeof raw.enabled === 'boolean') merged.enabled = raw.enabled;
-    if (isValidTimeStr(raw.dayStart)) merged.dayStart = raw.dayStart;
-    if (isValidTimeStr(raw.nightStart)) merged.nightStart = raw.nightStart;
-    if (typeof raw.dayPreset === 'string' && raw.dayPreset.trim()) {
-      merged.dayPreset = raw.dayPreset.trim();
-    }
-    if (typeof raw.nightPreset === 'string' && raw.nightPreset.trim()) {
-      merged.nightPreset = raw.nightPreset.trim();
-    }
-    if (typeof raw.manualOverrideProtection === 'boolean') {
-      merged.manualOverrideProtection = raw.manualOverrideProtection;
-    }
-    if (typeof raw.pausedUntil === 'number' && Number.isFinite(raw.pausedUntil)) {
-      merged.pausedUntil = raw.pausedUntil;
-    }
-    if (typeof raw.pausedLabel === 'string') merged.pausedLabel = raw.pausedLabel;
-    if (typeof raw.pausedReason === 'string') merged.pausedReason = raw.pausedReason;
+    const m = cloneDefaultConfig();
+    if (!raw || typeof raw !== 'object') return m;
+    if (typeof raw.enabled === 'boolean') m.enabled = raw.enabled;
+    if (isValidTime(raw.dayStart)) m.dayStart = raw.dayStart;
+    if (isValidTime(raw.nightStart)) m.nightStart = raw.nightStart;
+    if (typeof raw.dayPreset === 'string' && raw.dayPreset.trim()) m.dayPreset = raw.dayPreset.trim();
+    if (typeof raw.nightPreset === 'string' && raw.nightPreset.trim()) m.nightPreset = raw.nightPreset.trim();
+    if (typeof raw.manualOverrideProtection === 'boolean') m.manualOverrideProtection = raw.manualOverrideProtection;
+    if (typeof raw.pausedUntil === 'number' && Number.isFinite(raw.pausedUntil)) m.pausedUntil = raw.pausedUntil;
+    if (typeof raw.pausedLabel === 'string') m.pausedLabel = raw.pausedLabel;
+    if (typeof raw.pausedReason === 'string') m.pausedReason = raw.pausedReason;
     if (raw.customPresets && typeof raw.customPresets === 'object') {
-      for (const m of ['light', 'dark']) {
-        if (raw.customPresets[m] && typeof raw.customPresets[m] === 'object') {
-          merged.customPresets[m] = { ...raw.customPresets[m] };
+      for (const mode of ['light', 'dark']) {
+        if (raw.customPresets[mode] && typeof raw.customPresets[mode] === 'object') {
+          m.customPresets[mode] = { ...raw.customPresets[mode] };
         }
       }
     }
-    return merged;
+    return m;
   }
 
   function safeParseJson(str) {
     if (typeof str !== 'string' || !str.trim()) return null;
-    try {
-      return JSON.parse(str);
-    } catch (_) {
-      return null;
-    }
+    try { return JSON.parse(str); } catch (_) { return null; }
   }
 
   async function loadConfig() {
     let loaded = null;
-
-    // 1. Primary: Electron persistent app_storage.json (survives dynamic LS ports)
     try {
-      if (window.nativeStorage && typeof window.nativeStorage.getItems === 'function') {
+      if (typeof window.nativeStorage?.getItems === 'function') {
         const items = await window.nativeStorage.getItems();
-        if (items && typeof items[STORAGE_KEY] === 'string') {
-          loaded = safeParseJson(items[STORAGE_KEY]);
-        }
+        if (items && typeof items[STORAGE_KEY] === 'string') loaded = safeParseJson(items[STORAGE_KEY]);
       }
     } catch (_) {}
 
-    // 2. Fallback: localStorage mirror
     if (!loaded) {
-      try {
-        loaded = safeParseJson(window.localStorage.getItem(STORAGE_KEY));
-      } catch (_) {}
+      try { loaded = safeParseJson(window.localStorage.getItem(STORAGE_KEY)); } catch (_) {}
     }
 
     config = sanitizeConfig(loaded);
+    lastSerialized = JSON.stringify(config);
     storageReady = true;
+    try { window.localStorage.setItem(STORAGE_KEY, lastSerialized); } catch (_) {}
 
-    // Mirror to localStorage for instant access within this session
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
-    } catch (_) {}
-
-    // Listen for cross-window config updates
-    try {
-      if (window.nativeStorage && typeof window.nativeStorage.onChanged === 'function') {
+      if (typeof window.nativeStorage?.onChanged === 'function') {
         window.nativeStorage.onChanged((changes) => {
           if (!changes || !(STORAGE_KEY in changes)) return;
-          const next = changes[STORAGE_KEY] === null
-            ? cloneDefaultConfig()
-            : sanitizeConfig(safeParseJson(changes[STORAGE_KEY]));
-          if (JSON.stringify(next) !== JSON.stringify(config)) {
-            config = next;
-            try {
-              window.localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
-            } catch (_) {}
-            scheduleUiRefresh();
-          }
+          const rawVal = changes[STORAGE_KEY];
+          if (rawVal === lastSerialized) return;
+          const next = rawVal === null ? cloneDefaultConfig() : sanitizeConfig(safeParseJson(rawVal));
+          const serialized = JSON.stringify(next);
+          if (serialized === lastSerialized) return;
+          config = next;
+          lastSerialized = serialized;
+          try { window.localStorage.setItem(STORAGE_KEY, serialized); } catch (_) {}
+          reconcile('sync');
         });
       }
     } catch (_) {}
   }
 
   function saveConfig() {
+    if (!storageReady) return;
     const serialized = JSON.stringify(config);
+    if (serialized === lastSerialized) return;
+    lastSerialized = serialized;
+    try { window.localStorage.setItem(STORAGE_KEY, serialized); } catch (_) {}
     try {
-      window.localStorage.setItem(STORAGE_KEY, serialized);
-    } catch (_) {}
-    try {
-      if (window.nativeStorage && typeof window.nativeStorage.updateItems === 'function') {
-        void Promise.resolve(
-          window.nativeStorage.updateItems({ [STORAGE_KEY]: serialized })
-        ).catch(() => {});
+      if (typeof window.nativeStorage?.updateItems === 'function') {
+        void Promise.resolve(window.nativeStorage.updateItems({ [STORAGE_KEY]: serialized })).catch(() => {});
       }
     } catch (_) {}
   }
 
-  // ---------------------------------------------------------------------------
-  // React Fiber Discovery for Antigravity's Native Theme Providers
-  // ---------------------------------------------------------------------------
+  // React Fiber discovery for native Antigravity theme providers
   function getRootFiber() {
     const rootEl = document.getElementById('root') || document.body?.firstElementChild;
     if (!rootEl) return null;
     for (const key of Object.keys(rootEl)) {
       if (key.startsWith('__reactContainer$')) {
-        return rootEl[key]?.current || rootEl[key];
+        const c = rootEl[key];
+        return c?.stateNode?.current || c?.current || c;
       }
-      if (key.startsWith('__reactFiber$')) {
-        return rootEl[key];
-      }
+      if (key.startsWith('__reactFiber$')) return rootEl[key];
     }
     return null;
   }
@@ -388,11 +262,11 @@
 
     const queue = [start];
     const visited = new Set();
+    let head = 0;
     let scanned = 0;
-    const MAX_NODES = 6000;
 
-    while (queue.length > 0 && scanned < MAX_NODES) {
-      const node = queue.shift();
+    while (head < queue.length && scanned < 6000) {
+      const node = queue[head++];
       if (!node || visited.has(node)) continue;
       visited.add(node);
       scanned++;
@@ -401,82 +275,64 @@
       if (
         val &&
         typeof val === 'object' &&
-        val.themeModeProvider &&
-        typeof val.themeModeProvider.getState === 'function' &&
-        typeof val.themeModeProvider.pushUpdate === 'function' &&
-        val.customThemeSeedsProvider &&
-        typeof val.customThemeSeedsProvider.getState === 'function' &&
-        typeof val.customThemeSeedsProvider.pushUpdate === 'function'
+        typeof val.themeModeProvider?.getState === 'function' &&
+        typeof val.themeModeProvider?.pushUpdate === 'function' &&
+        typeof val.customThemeSeedsProvider?.getState === 'function' &&
+        typeof val.customThemeSeedsProvider?.pushUpdate === 'function'
       ) {
         return {
           themeModeProvider: val.themeModeProvider,
           customThemeSeedsProvider: val.customThemeSeedsProvider,
         };
       }
-
       if (node.child) queue.push(node.child);
       if (node.sibling) queue.push(node.sibling);
     }
     return null;
   }
 
+  function disposeProviderSubs() {
+    for (const sub of providerSubs) {
+      try { sub?.dispose?.(); } catch (_) {}
+    }
+    providerSubs = [];
+  }
+
+  function resetProviders() {
+    disposeProviderSubs();
+    providers = null;
+  }
+
   function ensureProviders() {
-    if (providers) return providers;
+    if (providers) {
+      try {
+        providers.themeModeProvider.getState();
+        return providers;
+      } catch (_) {
+        resetProviders();
+      }
+    }
     const found = findThemeProviders();
     if (found) {
       providers = found;
-      subscribeToProviderChanges();
+      subscribeToProviders();
       log('Connected to native Antigravity theme providers.');
     }
     return providers;
   }
 
-  // ---------------------------------------------------------------------------
-  // Theme State Inspection & Application
-  // ---------------------------------------------------------------------------
-  function getEffectiveCurrentMode() {
-    if (providers) {
-      try {
-        const modeVal = providers.themeModeProvider.getState();
-        if (modeVal === 2) return 'light';
-        if (modeVal === 3) return 'dark';
-      } catch (_) {}
-    }
-    // Fallback to DOM detection
-    const root = document.documentElement;
-    if (root.classList.contains('dark') || root.dataset.theme === 'dark') {
-      return 'dark';
-    }
-    if (root.style.colorScheme === 'light') return 'light';
-    if (root.style.colorScheme === 'dark') return 'dark';
-    const bg = getComputedStyle(root).getPropertyValue('--background').trim();
-    if (bg) {
-      const lum = estimateLuminance(bg);
-      if (lum !== null) return lum < 0.45 ? 'dark' : 'light';
-    }
-    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-  }
-
-  function getRawThemeModeValue() {
-    if (!providers) return null;
-    try {
-      return providers.themeModeProvider.getState(); // 1=System, 2=Light, 3=Dark
-    } catch (_) {
-      return null;
-    }
-  }
-
-  function estimateLuminance(colorStr) {
-    const hex = colorStr.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  // Theme state inspection, compact preset decoding, and application
+  function estimateLuminance(str) {
+    const hex = str.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
     let r, g, b;
     if (hex) {
       let h = hex[1];
-      if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+      if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
       r = parseInt(h.slice(0, 2), 16) / 255;
       g = parseInt(h.slice(2, 4), 16) / 255;
       b = parseInt(h.slice(4, 6), 16) / 255;
     } else {
-      const rgb = colorStr.match(/rgba?\(\s*(\d+)\s*[,\s]\s*(\d+)\s*[,\s]\s*(\d+)/i);
+      const rgb = str.match(/rgba?\(\s*(\d+)\s*[,\s]\s*(\d+)\s*[,\s]\s*(\d+)/i);
       if (!rgb) return null;
       r = Number(rgb[1]) / 255;
       g = Number(rgb[2]) / 255;
@@ -485,26 +341,57 @@
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   }
 
+  function getRawThemeMode() {
+    if (!providers) return null;
+    try { return providers.themeModeProvider.getState(); } catch (_) {
+      resetProviders();
+      return null;
+    }
+  }
+
+  function getLiveSeeds(mode) {
+    if (!providers) return undefined;
+    try { return providers.customThemeSeedsProvider.getState()?.[mode]; } catch (_) {
+      return undefined;
+    }
+  }
+
+  function getEffectiveMode() {
+    const raw = getRawThemeMode();
+    if (raw === 2) return 'light';
+    if (raw === 3) return 'dark';
+    const root = document.documentElement;
+    if (root.classList.contains('dark') || root.dataset.theme === 'dark') return 'dark';
+    if (root.style.colorScheme === 'light' || root.style.colorScheme === 'dark') return root.style.colorScheme;
+    const bg = getComputedStyle(root).getPropertyValue('--background').trim();
+    if (bg) {
+      const lum = estimateLuminance(bg);
+      if (lum !== null) return lum < 0.45 ? 'dark' : 'light';
+    }
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+
   function seedsEqual(a, b) {
-    const norm = (x) => (typeof x === 'string' ? x.trim().toLowerCase() : '');
-    const keys = [
-      'background',
-      'foregroundOverride',
-      'primary',
-      'primaryForegroundOverride',
-      'codeForegroundOverride',
-    ];
-    for (const k of keys) {
-      if (norm(a?.[k]) !== norm(b?.[k])) return false;
+    for (const k of SEED_KEYS) {
+      const va = typeof a?.[k] === 'string' ? a[k].trim().toLowerCase() : '';
+      const vb = typeof b?.[k] === 'string' ? b[k].trim().toLowerCase() : '';
+      if (va !== vb) return false;
     }
     return true;
   }
 
+  function decodePreset(entry) {
+    if (entry === null) return null;
+    const out = {};
+    for (let i = 0; i < entry.length; i++) {
+      if (entry[i]) out[SEED_KEYS[i]] = entry[i];
+    }
+    return out;
+  }
+
   function getPresetCatalog(mode) {
-    const builtins = BUILTIN_PRESETS[mode] || {};
-    const names = [...Object.keys(builtins)];
-    const custom = config.customPresets?.[mode] || {};
-    for (const name of Object.keys(custom)) {
+    const names = Object.keys(BUILTIN_PRESETS[mode] || {});
+    for (const name of Object.keys(config.customPresets?.[mode] || {})) {
       if (!names.includes(name)) names.push(name);
     }
     for (const name of discoveredPresets[mode] || []) {
@@ -513,27 +400,12 @@
     return names;
   }
 
-  function getPresetSeeds(mode, presetName) {
-    if (!presetName || presetName === KEEP_PRESET) return undefined;
-    if (Object.prototype.hasOwnProperty.call(BUILTIN_PRESETS[mode], presetName)) {
-      return BUILTIN_PRESETS[mode][presetName]; // null means default empty seeds
-    }
-    if (
-      config.customPresets?.[mode] &&
-      Object.prototype.hasOwnProperty.call(config.customPresets[mode], presetName)
-    ) {
-      return config.customPresets[mode][presetName];
-    }
+  function getPresetSeeds(mode, name) {
+    if (!name || name === KEEP_PRESET) return undefined;
+    if (hasOwn.call(BUILTIN_PRESETS[mode], name)) return decodePreset(BUILTIN_PRESETS[mode][name]);
+    const custom = config.customPresets?.[mode];
+    if (custom && hasOwn.call(custom, name)) return custom[name];
     return undefined;
-  }
-
-  function beginApplyGuard(durationMs = 1800) {
-    applyingByTimer = true;
-    if (applyGuardTimer) clearTimeout(applyGuardTimer);
-    applyGuardTimer = setTimeout(() => {
-      applyingByTimer = false;
-      applyGuardTimer = null;
-    }, durationMs);
   }
 
   function applyThemeForSlot(slot, reason = 'schedule') {
@@ -544,84 +416,74 @@
     const targetModeNum = mode === 'light' ? 2 : 3;
     const presetName = slot === 'day' ? config.dayPreset : config.nightPreset;
 
-    const currentModeNum = p.themeModeProvider.getState();
-    const currentSeedsAll = p.customThemeSeedsProvider.getState() || {};
-    const currentModeSeeds = currentSeedsAll[mode];
+    let currentModeNum;
+    let currentSeedsAll;
+    try {
+      currentModeNum = p.themeModeProvider.getState();
+      currentSeedsAll = p.customThemeSeedsProvider.getState() || {};
+    } catch (_) {
+      resetProviders();
+      return false;
+    }
 
-    let needPresetUpdate = false;
-    let targetSeedsObj = null;
+    const currentModeSeeds = currentSeedsAll[mode];
+    let needSeedsPush = false;
+    let needPresetSync = false;
+    let targetSeeds = null;
 
     if (presetName && presetName !== KEEP_PRESET) {
       const seeds = getPresetSeeds(mode, presetName);
       if (seeds !== undefined) {
-        targetSeedsObj = seeds === null ? {} : { ...seeds };
-        if (!seedsEqual(currentModeSeeds, targetSeedsObj)) {
-          needPresetUpdate = true;
-        }
+        targetSeeds = seeds === null ? {} : { ...seeds };
+        if (!seedsEqual(currentModeSeeds, targetSeeds)) needSeedsPush = true;
       }
-      // Also ensure preset storage key matches so Appearance > Preset dropdown stays in sync
-      const presetKey = `theme-preset-${mode}`;
       try {
-        if (window.localStorage.getItem(presetKey) !== presetName) {
-          needPresetUpdate = true;
-        }
+        if (window.localStorage.getItem(`theme-preset-${mode}`) !== presetName) needPresetSync = true;
       } catch (_) {}
     }
 
     const needModeUpdate = currentModeNum !== targetModeNum;
-    if (!needModeUpdate && !needPresetUpdate) {
-      return false;
-    }
+    if (!needModeUpdate && !needSeedsPush && !needPresetSync) return false;
 
-    beginApplyGuard(2000);
+    // Record expected receipts rather than blindly silencing all external changes
+    pendingApply = {
+      mode: needModeUpdate ? targetModeNum : null,
+      seeds: needSeedsPush ? targetSeeds : null,
+      slotMode: mode,
+      expiresAt: Date.now() + 2500,
+    };
 
     try {
-      // 1. Update preset name in Antigravity storage + customThemeSeeds if a preset was chosen
       if (presetName && presetName !== KEEP_PRESET) {
         const presetKey = `theme-preset-${mode}`;
-        try {
-          window.localStorage.setItem(presetKey, presetName);
-        } catch (_) {}
-        try {
-          if (window.nativeStorage && typeof window.nativeStorage.updateItems === 'function') {
-            void Promise.resolve(
-              window.nativeStorage.updateItems({ [presetKey]: presetName })
-            ).catch(() => {});
-          }
-        } catch (_) {}
-
-        if (targetSeedsObj !== null && !seedsEqual(currentModeSeeds, targetSeedsObj)) {
-          p.customThemeSeedsProvider.pushUpdate({
-            ...currentSeedsAll,
-            [mode]: targetSeedsObj,
-          });
+        if (needPresetSync) {
+          try { window.localStorage.setItem(presetKey, presetName); } catch (_) {}
+          try {
+            if (typeof window.nativeStorage?.updateItems === 'function') {
+              void Promise.resolve(window.nativeStorage.updateItems({ [presetKey]: presetName })).catch(() => {});
+            }
+          } catch (_) {}
+        }
+        if (needSeedsPush && targetSeeds !== null) {
+          p.customThemeSeedsProvider.pushUpdate({ ...currentSeedsAll, [mode]: targetSeeds });
         }
       }
 
-      // 2. Switch Antigravity themeMode (2=Light, 3=Dark)
-      if (needModeUpdate) {
-        p.themeModeProvider.pushUpdate(targetModeNum);
-      }
+      if (needModeUpdate) p.themeModeProvider.pushUpdate(targetModeNum);
 
       log(`Switched to ${slot} (${mode}${presetName !== KEEP_PRESET ? ` · ${presetName}` : ''}) [${reason}]`);
-      scheduleUiRefresh();
+      refreshMountedPanel();
       return true;
     } catch (err) {
+      pendingApply = null;
       console.error('[antigravity-theme-timer] Failed to apply theme:', err);
       return false;
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // Manual Override Detection & Schedule Check Engine
-  // ---------------------------------------------------------------------------
-  function isPauseActive(nowMs = Date.now()) {
-    return (
-      config.manualOverrideProtection &&
-      typeof config.pausedUntil === 'number' &&
-      nowMs < config.pausedUntil
-    );
-  }
+  // Manual override protection & precision boundary scheduler
+  const isPauseActive = (nowMs = Date.now()) =>
+    config.manualOverrideProtection && typeof config.pausedUntil === 'number' && nowMs < config.pausedUntil;
 
   function clearPause(persist = true) {
     if (config.pausedUntil !== null || config.pausedLabel || config.pausedReason) {
@@ -640,100 +502,131 @@
     config.pausedReason = reason;
     saveConfig();
     log(`Paused until ${sched.nextTimeStr} (${reason})`);
-    scheduleUiRefresh();
+    scheduleNextBoundary();
+    refreshMountedPanel();
+  }
+
+  function endStartupHydration() {
+    startupHydrating = false;
+    if (hydrationTimer) { clearTimeout(hydrationTimer); hydrationTimer = null; }
+    if (stopInputListeners) { stopInputListeners(); stopInputListeners = null; }
   }
 
   function handleExternalThemeChange(source) {
-    if (applyingByTimer) return;
-    if (!storageReady || !config.enabled || !config.manualOverrideProtection) {
-      scheduleUiRefresh();
+    if (pendingApply) {
+      if (Date.now() > pendingApply.expiresAt) {
+        pendingApply = null;
+      } else if (source === 'mode' && pendingApply.mode !== null) {
+        if (getRawThemeMode() === pendingApply.mode) {
+          refreshMountedPanel();
+          return;
+        }
+        pendingApply = null;
+      } else if (source === 'seeds' && pendingApply.seeds !== null) {
+        if (seedsEqual(getLiveSeeds(pendingApply.slotMode), pendingApply.seeds)) {
+          refreshMountedPanel();
+          return;
+        }
+        pendingApply = null;
+      }
+    }
+
+    if (!storageReady || !config.enabled) {
+      refreshMountedPanel();
       return;
     }
 
     const sched = evaluateSchedule(new Date());
     const expectedModeNum = sched.mode === 'light' ? 2 : 3;
-    const currentModeNum = getRawThemeModeValue();
+    const curMode = getRawThemeMode();
+    let diverged = source === 'mode' && curMode !== null && curMode !== expectedModeNum;
 
-    // If user switched away from the scheduled mode (e.g. Light <-> Dark or System),
-    // or manually changed preset/colors while in the scheduled mode, pause until next boundary.
-    if (source === 'mode' && currentModeNum !== null && currentModeNum !== expectedModeNum) {
-      activateManualPause('manual override');
-      return;
-    }
-
-    if (source === 'seeds') {
+    if (!diverged && source === 'seeds') {
       const expectedPreset = sched.slot === 'day' ? config.dayPreset : config.nightPreset;
-      if (expectedPreset && expectedPreset !== KEEP_PRESET && providers) {
-        const curSeeds = providers.customThemeSeedsProvider.getState()?.[sched.mode];
+      if (expectedPreset && expectedPreset !== KEEP_PRESET) {
         const expectedSeeds = getPresetSeeds(sched.mode, expectedPreset);
-        if (expectedSeeds !== undefined && !seedsEqual(curSeeds, expectedSeeds === null ? {} : expectedSeeds)) {
-          activateManualPause('manual override');
-          return;
+        if (expectedSeeds !== undefined && !seedsEqual(getLiveSeeds(sched.mode), expectedSeeds === null ? {} : expectedSeeds)) {
+          diverged = true;
         }
       }
     }
 
-    scheduleUiRefresh();
+    if (diverged) {
+      if (startupHydrating) {
+        if (!isPauseActive() && hydrationRetries < 2) {
+          hydrationRetries++;
+          setTimeout(() => reconcile('startup-hydration'), 80);
+        }
+        refreshMountedPanel();
+        return;
+      }
+      if (config.manualOverrideProtection) {
+        activateManualPause('manual override');
+        return;
+      }
+    }
+
+    refreshMountedPanel();
   }
 
-  function subscribeToProviderChanges() {
-    for (const sub of providerSubscriptions) {
+  function subscribeToProviders() {
+    disposeProviderSubs();
+    if (!providers) return;
+    for (const [key, src] of [
+      ['themeModeProvider', 'mode'],
+      ['customThemeSeedsProvider', 'seeds'],
+    ]) {
       try {
-        sub?.dispose?.();
+        if (typeof providers[key].onDidChange === 'function') {
+          const sub = providers[key].onDidChange(() => handleExternalThemeChange(src));
+          if (sub) providerSubs.push(sub);
+        }
       } catch (_) {}
     }
-    providerSubscriptions = [];
-    if (!providers) return;
-
-    try {
-      if (typeof providers.themeModeProvider.onDidChange === 'function') {
-        const s1 = providers.themeModeProvider.onDidChange(() => {
-          handleExternalThemeChange('mode');
-        });
-        if (s1) providerSubscriptions.push(s1);
-      }
-    } catch (_) {}
-
-    try {
-      if (typeof providers.customThemeSeedsProvider.onDidChange === 'function') {
-        const s2 = providers.customThemeSeedsProvider.onDidChange(() => {
-          handleExternalThemeChange('seeds');
-        });
-        if (s2) providerSubscriptions.push(s2);
-      }
-    } catch (_) {}
   }
 
-  function checkSchedule(trigger = 'tick') {
+  function scheduleNextBoundary() {
+    if (boundaryTimer) { clearTimeout(boundaryTimer); boundaryTimer = null; }
+    if (!storageReady || !config.enabled) return;
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const targetMs = isPauseActive(nowMs) ? config.pausedUntil : evaluateSchedule(now).nextTimestampMs;
+    const delay = Math.min(Math.max(50, targetMs - nowMs), DRIFT_CHECK_MS);
+
+    boundaryTimer = setTimeout(() => {
+      const fireMs = Date.now();
+      const woke = fireMs - lastTickMs > DRIFT_CHECK_MS + 10000;
+      reconcile(woke ? 'wake' : fireMs >= targetMs - 50 ? 'boundary' : 'drift');
+    }, delay);
+  }
+
+  function checkSchedule(trigger = 'boundary') {
     const now = new Date();
     const nowMs = now.getTime();
     lastTickMs = nowMs;
-
     if (!storageReady) return;
 
-    // Auto-expire manual pause once the scheduled boundary has been reached
-    if (typeof config.pausedUntil === 'number' && nowMs >= config.pausedUntil) {
-      clearPause(true);
-    }
+    if (typeof config.pausedUntil === 'number' && nowMs >= config.pausedUntil) clearPause(true);
 
-    if (!config.enabled) {
-      scheduleUiRefresh();
+    if (!config.enabled || isPauseActive(nowMs)) {
+      refreshMountedPanel();
       return;
     }
 
-    if (isPauseActive(nowMs)) {
-      scheduleUiRefresh();
-      return;
-    }
+    applyThemeForSlot(evaluateSchedule(now).slot, trigger);
+    refreshMountedPanel();
+  }
 
-    const sched = evaluateSchedule(now);
-    applyThemeForSlot(sched.slot, trigger);
-    scheduleUiRefresh();
+  function reconcile(trigger = 'boundary') {
+    if (!storageReady) return;
+    checkSchedule(trigger);
+    scheduleNextBoundary();
   }
 
   function handleSwitchNow() {
-    const currentMode = getEffectiveCurrentMode();
-    const targetSlot = currentMode === 'dark' ? 'day' : 'night';
+    endStartupHydration();
+    const targetSlot = getEffectiveMode() === 'dark' ? 'day' : 'night';
     const sched = evaluateSchedule(new Date());
 
     applyThemeForSlot(targetSlot, 'switch-now');
@@ -741,837 +634,548 @@
     if (config.enabled && config.manualOverrideProtection) {
       if (targetSlot !== sched.slot) {
         activateManualPause('manual override');
-      } else {
-        clearPause(true);
+        return;
       }
+      clearPause(true);
     }
-    scheduleUiRefresh();
+    scheduleNextBoundary();
+    refreshMountedPanel();
   }
 
-  // ---------------------------------------------------------------------------
-  // Dynamic Preset Discovery (reads Appearance DOM if plugin themes exist)
-  // ---------------------------------------------------------------------------
-  function harvestDynamicPresetsFromPage(container) {
+  // Dynamic preset discovery (only runs on Appearance mount or container mutations)
+  function harvestDynamicPresets(container) {
     if (!container) return;
+    let configChanged = false;
     try {
-      // Inspect native "Light Theme" / "Dark Theme" sections for current selected preset label
-      const headings = container.querySelectorAll('h3');
-      for (const h3 of headings) {
+      const headings = container.getElementsByTagName('h3');
+      for (let i = 0; i < headings.length; i++) {
+        const h3 = headings[i];
         const title = (h3.textContent || '').trim();
-        let mode = null;
-        if (title === 'Light Theme') mode = 'light';
-        else if (title === 'Dark Theme') mode = 'dark';
+        const mode = title === 'Light Theme' ? 'light' : title === 'Dark Theme' ? 'dark' : null;
         if (!mode) continue;
 
         const section = h3.closest('.space-y-2') || h3.parentElement?.parentElement?.parentElement;
         if (!section) continue;
 
-        // Find the Preset row button text (current active preset name)
-        const rows = section.querySelectorAll('div');
-        for (const row of rows) {
-          const firstSpan = row.querySelector('span');
-          if (firstSpan && firstSpan.textContent?.trim() === 'Preset') {
-            const btn = row.querySelector('button[aria-labelledby], button[role="combobox"], select');
-            const label = btn ? (btn.textContent || btn.value || '').trim() : '';
-            if (
-              label &&
-              label !== 'Reset to preset' &&
-              !Object.prototype.hasOwnProperty.call(BUILTIN_PRESETS[mode], label)
-            ) {
-              discoveredPresets[mode].add(label);
-              // Cache its live seeds if it's currently active so it works when Settings is closed
-              if (providers) {
-                const liveSeeds = providers.customThemeSeedsProvider.getState()?.[mode];
-                if (liveSeeds && liveSeeds.background) {
-                  config.customPresets[mode][label] = {
-                    background: liveSeeds.background,
-                    foregroundOverride: liveSeeds.foregroundOverride,
-                    primary: liveSeeds.primary,
-                    primaryForegroundOverride: liveSeeds.primaryForegroundOverride,
-                    codeForegroundOverride: liveSeeds.codeForegroundOverride,
-                  };
-                }
+        const spans = section.getElementsByTagName('span');
+        for (let j = 0; j < spans.length; j++) {
+          if ((spans[j].textContent || '').trim() !== 'Preset') continue;
+          let row = spans[j].parentElement;
+          let btn = null;
+          for (let d = 0; d < 3 && row && row !== section; d++, row = row.parentElement) {
+            btn = row.querySelector('button[aria-labelledby], button[role="combobox"], select');
+            if (btn) break;
+          }
+          const label = btn ? (btn.textContent || btn.value || '').trim() : '';
+          if (label && label !== 'Reset to preset' && !hasOwn.call(BUILTIN_PRESETS[mode], label)) {
+            discoveredPresets[mode].add(label);
+            const live = getLiveSeeds(mode);
+            if (live && live.background) {
+              const snap = {};
+              for (const k of SEED_KEYS) if (live[k] !== undefined) snap[k] = live[k];
+              if (!seedsEqual(config.customPresets[mode][label], snap)) {
+                config.customPresets[mode][label] = snap;
+                configChanged = true;
               }
             }
-            break;
           }
+          break;
         }
       }
     } catch (_) {}
+    if (configChanged) saveConfig();
   }
 
-  // ---------------------------------------------------------------------------
-  // Native-Styled UI Injection inside Settings > Appearance
-  // ---------------------------------------------------------------------------
+  // Scoped native-styled CSS (Chromium CSS Nesting)
   function injectStyles() {
     if (document.getElementById(STYLE_ID)) return;
     const style = document.createElement('style');
     style.id = STYLE_ID;
-    style.textContent = `
-      [${PANEL_ATTR}="panel"] {
-        font-family: inherit;
-        color: var(--foreground);
-      }
-      [${PANEL_ATTR}="header"] {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        margin-bottom: 8px;
-      }
-      [${PANEL_ATTR}="title"] {
-        margin: 0;
-        font-size: 0.875rem;
-        line-height: 1.25rem;
-        font-weight: 500;
-        color: var(--foreground);
-      }
-      [${PANEL_ATTR}="badge"] {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 2px 8px;
-        border-radius: 9999px;
-        font-size: 0.75rem;
-        line-height: 1rem;
-        font-weight: 500;
-        background: var(--secondary);
-        color: var(--secondary-foreground);
-        border: 1px solid var(--border);
-        white-space: nowrap;
-      }
-      [${PANEL_ATTR}="badge"][data-state="active"] {
-        color: var(--foreground);
-      }
-      [${PANEL_ATTR}="badge"][data-state="paused"] {
-        color: var(--warning, #e8975f);
-      }
-      [${PANEL_ATTR}="dot"] {
-        width: 6px;
-        height: 6px;
-        border-radius: 9999px;
-        background: var(--muted-foreground);
-        flex-shrink: 0;
-      }
-      [${PANEL_ATTR}="badge"][data-state="active"] [${PANEL_ATTR}="dot"] {
-        background: var(--success, #7aae66);
-      }
-      [${PANEL_ATTR}="badge"][data-state="paused"] [${PANEL_ATTR}="dot"] {
-        background: var(--warning, #e8975f);
-      }
-      [${PANEL_ATTR}="card"] {
-        border-radius: 0.75rem;
-        border: 1px solid var(--border);
-        background: transparent;
-        overflow: hidden;
-      }
-      [${PANEL_ATTR}="row"] {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 16px;
-        padding: 10px 12px;
-        border-top: 1px solid var(--border);
-      }
-      [${PANEL_ATTR}="row"]:first-child {
-        border-top: none;
-      }
-      [${PANEL_ATTR}="row"][data-muted="true"] {
-        opacity: 0.55;
-      }
-      [${PANEL_ATTR}="label-col"] {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        min-width: 0;
-        flex: 1;
-      }
-      [${PANEL_ATTR}="label"] {
-        font-size: 0.875rem;
-        line-height: 1.25rem;
-        color: var(--foreground);
-      }
-      [${PANEL_ATTR}="desc"] {
-        font-size: 0.75rem;
-        line-height: 1.1rem;
-        color: var(--muted-foreground);
-      }
-      [${PANEL_ATTR}="control-col"] {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-shrink: 0;
-      }
-      [${PANEL_ATTR}="switch"] {
-        position: relative;
-        width: 36px;
-        height: 20px;
-        border-radius: 9999px;
-        border: 1px solid var(--border);
-        background: var(--secondary);
-        cursor: pointer;
-        padding: 0;
-        transition: background-color 150ms ease, border-color 150ms ease;
-        outline: none;
-        flex-shrink: 0;
-      }
-      [${PANEL_ATTR}="switch"][aria-checked="true"] {
-        background: var(--primary);
-        border-color: var(--primary);
-      }
-      [${PANEL_ATTR}="switch"]:focus-visible {
-        box-shadow: 0 0 0 2px var(--primary);
-      }
-      [${PANEL_ATTR}="switch-thumb"] {
-        position: absolute;
-        top: 2px;
-        left: 2px;
-        width: 14px;
-        height: 14px;
-        border-radius: 9999px;
-        background: var(--foreground);
-        transition: transform 150ms ease, background-color 150ms ease;
-        pointer-events: none;
-      }
-      [${PANEL_ATTR}="switch"][aria-checked="true"] [${PANEL_ATTR}="switch-thumb"] {
-        transform: translateX(16px);
-        background: var(--primary-foreground, #ffffff);
-      }
-      [${PANEL_ATTR}="time-group"] {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 0.75rem;
-        color: var(--muted-foreground);
-      }
-      [${PANEL_ATTR}="time-input"],
-      [${PANEL_ATTR}="select"] {
-        height: 30px;
-        padding: 0 8px;
-        border-radius: 0.375rem;
-        border: 1px solid var(--border);
-        background: var(--muted);
-        color: var(--foreground);
-        font-size: 0.8125rem;
-        font-family: inherit;
-        outline: none;
-        cursor: pointer;
-        transition: border-color 120ms ease, background-color 120ms ease;
-      }
-      [${PANEL_ATTR}="select"] {
-        min-width: 170px;
-        max-width: 220px;
-      }
-      [${PANEL_ATTR}="time-input"]:hover,
-      [${PANEL_ATTR}="select"]:hover {
-        background: var(--secondary);
-      }
-      [${PANEL_ATTR}="time-input"]:focus,
-      [${PANEL_ATTR}="select"]:focus {
-        border-color: var(--primary);
-      }
-      [${PANEL_ATTR}="select"] option {
-        background: var(--card, var(--background));
-        color: var(--foreground);
-      }
-      [${PANEL_ATTR}="btn"] {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        height: 30px;
-        padding: 0 12px;
-        border-radius: 0.375rem;
-        border: 1px solid var(--border);
-        background: var(--secondary);
-        color: var(--foreground);
-        font-size: 0.8125rem;
-        font-weight: 500;
-        font-family: inherit;
-        cursor: pointer;
-        transition: background-color 120ms ease, opacity 120ms ease;
-        white-space: nowrap;
-      }
-      [${PANEL_ATTR}="btn"]:hover {
-        opacity: 0.88;
-      }
-      [${PANEL_ATTR}="btn"][data-variant="primary"] {
-        background: var(--primary);
-        border-color: var(--primary);
-        color: var(--primary-foreground, #ffffff);
-      }
-      [${PANEL_ATTR}="btn"][data-variant="link"] {
-        height: auto;
-        padding: 2px 6px;
-        background: transparent;
-        border-color: transparent;
-        color: var(--primary);
-        font-size: 0.75rem;
-      }
-      [${PANEL_ATTR}="btn"][data-variant="link"]:hover {
-        text-decoration: underline;
-        opacity: 1;
-      }
-      [${PANEL_ATTR}="pause-banner"] {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 8px 12px;
-        border-top: 1px solid var(--border);
-        background: var(--muted);
-        font-size: 0.75rem;
-        color: var(--warning, #e8975f);
-      }
-      [${PANEL_ATTR}="warn"] {
-        color: var(--warning, #e8975f);
-      }
-    `;
+    style.textContent =
+      `#${PANEL_ID}{font-family:inherit;color:var(--foreground);` +
+      `.hd,.row,.pb{display:flex;align-items:center;justify-content:space-between}` +
+      `.hd{gap:8px;margin-bottom:8px}` +
+      `.ttl{margin:0;font-size:.875rem;line-height:1.25rem;font-weight:500;color:var(--foreground)}` +
+      `.bdg,.dot,.sw,.th{border-radius:9999px}` +
+      `.bdg{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;font-size:.75rem;line-height:1rem;font-weight:500;background:var(--secondary);color:var(--secondary-foreground);border:1px solid var(--border);white-space:nowrap}` +
+      `.bdg[data-state="active"]{color:var(--foreground)}` +
+      `.bdg[data-state="paused"],.pb,.warn{color:var(--warning,#e8975f)}` +
+      `.dot{width:6px;height:6px;background:var(--muted-foreground);flex-shrink:0}` +
+      `.bdg[data-state="active"] .dot{background:var(--success,#7aae66)}` +
+      `.bdg[data-state="paused"] .dot{background:var(--warning,#e8975f)}` +
+      `.card{border-radius:.75rem;border:1px solid var(--border);background:transparent;overflow:hidden}` +
+      `.row{gap:16px;padding:10px 12px;border-top:1px solid var(--border)}` +
+      `.row:first-child{border-top:none}` +
+      `.row[data-muted="true"]{opacity:.55}` +
+      `.lcol{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}` +
+      `.lbl{font-size:.875rem;line-height:1.25rem;color:var(--foreground)}` +
+      `.dsc{font-size:.75rem;line-height:1.1rem;color:var(--muted-foreground)}` +
+      `.ccol{display:flex;align-items:center;gap:8px;flex-shrink:0}` +
+      `.sw{position:relative;width:36px;height:20px;border:1px solid var(--border);background:var(--secondary);cursor:pointer;padding:0;transition:background-color 150ms ease,border-color 150ms ease;outline:none;flex-shrink:0}` +
+      `.sw[aria-checked="true"]{background:var(--primary);border-color:var(--primary)}` +
+      `.sw:focus-visible{box-shadow:0 0 0 2px var(--primary)}` +
+      `.th{position:absolute;top:2px;left:2px;width:14px;height:14px;background:var(--foreground);transition:transform 150ms ease,background-color 150ms ease;pointer-events:none}` +
+      `.sw[aria-checked="true"] .th{transform:translateX(16px);background:var(--primary-foreground,#fff)}` +
+      `.tg{display:inline-flex;align-items:center;gap:6px;font-size:.75rem;color:var(--muted-foreground)}` +
+      `.inp,.sel,.btn{height:30px;border-radius:.375rem;border:1px solid var(--border);color:var(--foreground);font-size:.8125rem;font-family:inherit;cursor:pointer}` +
+      `.inp,.sel{padding:0 8px;background:var(--muted);outline:none;transition:border-color 120ms ease,background-color 120ms ease}` +
+      `.sel{min-width:170px;max-width:220px}` +
+      `.inp:hover,.sel:hover{background:var(--secondary)}` +
+      `.inp:focus,.sel:focus{border-color:var(--primary)}` +
+      `.sel option{background:var(--card,var(--background));color:var(--foreground)}` +
+      `.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 12px;background:var(--secondary);font-weight:500;transition:background-color 120ms ease,opacity 120ms ease;white-space:nowrap}` +
+      `.btn:hover{opacity:.88}` +
+      `.btn[data-variant="primary"]{background:var(--primary);border-color:var(--primary);color:var(--primary-foreground,#fff)}` +
+      `.btn[data-variant="link"]{height:auto;padding:2px 6px;background:transparent;border-color:transparent;color:var(--primary);font-size:.75rem}` +
+      `.btn[data-variant="link"]:hover{text-decoration:underline;opacity:1}` +
+      `.pb{gap:8px;padding:8px 12px;border-top:1px solid var(--border);background:var(--muted);font-size:.75rem}}`;
     (document.head || document.documentElement).appendChild(style);
   }
 
-  /**
-   * Locates the main column container of the Settings > Appearance page.
-   * Returns null when the user is on any other route/screen.
-   */
-  function findAppearanceContainer() {
-    // Primary anchor: Antigravity's Settings > Appearance page description
-    const candidates = document.querySelectorAll('p, div, span');
-    for (const el of candidates) {
-      if (el.childElementCount > 0) continue;
-      const text = (el.textContent || '').trim();
-      if (text === "Configure the agent's visual theme and display preferences.") {
-        // Walk up to the max-w-2xl column container rendered by YU
-        let cur = el.parentElement;
-        for (let depth = 0; depth < 6 && cur; depth++) {
-          if (
-            cur.classList &&
-            (cur.classList.contains('max-w-2xl') ||
-              (cur.classList.contains('flex-col') && cur.classList.contains('gap-4')))
-          ) {
-            return cur;
-          }
-          cur = cur.parentElement;
-        }
+  // Low-overhead Settings > Appearance anchor locator
+  function hasThemeKeywords(col) {
+    const t = col?.textContent || '';
+    return t.includes('Theme') && (t.includes('Light Theme') || t.includes('Dark Theme') || t.includes('Contrast'));
+  }
+
+  function walkUpToColumn(node) {
+    for (let cur = node?.parentElement, d = 0; d < 6 && cur; d++, cur = cur.parentElement) {
+      if (cur.classList && (cur.classList.contains('max-w-2xl') || (cur.classList.contains('flex-col') && cur.classList.contains('gap-4')))) {
+        return cur;
       }
     }
-
-    // Fallback anchor: heading "Appearance" paired with "Light Theme" or "Dark Theme"
-    const h3s = document.querySelectorAll('h3');
-    for (const h3 of h3s) {
-      if ((h3.textContent || '').trim() !== 'Appearance') continue;
-      let cur = h3.parentElement;
-      for (let depth = 0; depth < 6 && cur; depth++) {
-        if (cur.classList && cur.classList.contains('max-w-2xl')) {
-          const text = cur.textContent || '';
-          if (text.includes('Theme') && (text.includes('Light Theme') || text.includes('Dark Theme') || text.includes('Contrast'))) {
-            return cur;
-          }
-        }
-        cur = cur.parentElement;
-      }
-    }
-
     return null;
   }
 
-  function createToggle(ariaLabel, onClick) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.setAttribute('role', 'switch');
-    btn.setAttribute('aria-checked', 'false');
-    btn.setAttribute('aria-label', ariaLabel);
-    btn.setAttribute(PANEL_ATTR, 'switch');
-
-    const thumb = document.createElement('span');
-    thumb.setAttribute(PANEL_ATTR, 'switch-thumb');
-    btn.appendChild(thumb);
-
-    btn.addEventListener('click', onClick);
-    return btn;
+  function isAnchorValid(anchor, container) {
+    if (!anchor?.isConnected || !container?.isConnected || !container.contains(anchor)) return false;
+    const text = (anchor.textContent || '').trim();
+    return text === APPEARANCE_DESC || (anchor.tagName === 'H3' && text === 'Appearance' && hasThemeKeywords(container));
   }
 
-  function populatePresetSelect(selectEl, mode, selectedValue) {
-    const presets = getPresetCatalog(mode);
-    const keepLabel = mode === 'light' ? 'Current Light Preset' : 'Current Dark Preset';
-    const options = [{ value: KEEP_PRESET, label: keepLabel }];
-    for (const name of presets) {
-      options.push({ value: name, label: name });
-    }
-    if (selectedValue && !options.some((o) => o.value === selectedValue)) {
-      options.push({ value: selectedValue, label: selectedValue });
+  function findAppearanceTarget() {
+    // 1. Narrow scan: .max-w-2xl settings columns (0-2 nodes outside settings)
+    const cols = document.querySelectorAll('.max-w-2xl');
+    for (let i = 0; i < cols.length; i++) {
+      const col = cols[i];
+      if ((col.textContent || '').includes(APPEARANCE_DESC)) {
+        const leaves = col.querySelectorAll('p, div, span');
+        for (let j = 0; j < leaves.length; j++) {
+          if (leaves[j].childElementCount === 0 && (leaves[j].textContent || '').trim() === APPEARANCE_DESC) {
+            return { container: col, anchor: leaves[j] };
+          }
+        }
+      }
+      const h3s = col.getElementsByTagName('h3');
+      for (let j = 0; j < h3s.length; j++) {
+        if ((h3s[j].textContent || '').trim() === 'Appearance' && hasThemeKeywords(col)) {
+          return { container: col, anchor: h3s[j] };
+        }
+      }
     }
 
-    selectEl.textContent = '';
-    for (const opt of options) {
-      const el = document.createElement('option');
-      el.value = opt.value;
-      el.textContent = opt.label;
-      if (opt.value === selectedValue) el.selected = true;
-      selectEl.appendChild(el);
+    // 2. Fallback via h3 / p tags if container classes change
+    for (const h3 of document.getElementsByTagName('h3')) {
+      if ((h3.textContent || '').trim() !== 'Appearance') continue;
+      const col = walkUpToColumn(h3);
+      if (col && hasThemeKeywords(col)) return { container: col, anchor: h3 };
     }
+    for (const p of document.getElementsByTagName('p')) {
+      if (p.childElementCount === 0 && (p.textContent || '').trim() === APPEARANCE_DESC) {
+        const col = walkUpToColumn(p);
+        if (col) return { container: col, anchor: p };
+      }
+    }
+    return null;
+  }
+
+  // Compact DOM & diff helpers
+  function el(tag, props, ...children) {
+    const node = document.createElement(tag);
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (k === 'cls') node.className = v;
+        else if (k === 'text') node.textContent = v;
+        else if (k === 'type') node.type = v;
+        else if (k === 'on') for (const [ev, fn] of Object.entries(v)) node.addEventListener(ev, fn);
+        else node.setAttribute(k, v);
+      }
+    }
+    for (const c of children) {
+      if (c != null) node.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+    }
+    return node;
+  }
+
+  const setText = (node, val) => { if (node.textContent !== val) node.textContent = val; };
+  const setAttr = (node, k, val) => { if (node.getAttribute(k) !== val) node.setAttribute(k, val); };
+
+  const makeToggle = (label, onClick) =>
+    el('button', { type: 'button', role: 'switch', 'aria-checked': 'false', 'aria-label': label, cls: 'sw', on: { click: onClick } }, el('span', { cls: 'th' }));
+
+  function makeRow(title, descText, ...controls) {
+    const desc = el('span', { cls: 'dsc', text: descText || '' });
+    const row = el('div', { cls: 'row' }, el('div', { cls: 'lcol' }, el('span', { cls: 'lbl', text: title }), desc), el('div', { cls: 'ccol' }, ...controls));
+    return { row, desc };
+  }
+
+  function makeTimeField(label, aria, key) {
+    const input = el('input', {
+      type: 'time',
+      cls: 'inp',
+      'aria-label': aria,
+      on: {
+        change: () => {
+          if (isValidTime(input.value)) {
+            config[key] = input.value;
+            clearPause(false);
+            saveConfig();
+            reconcile('time-change');
+          }
+        },
+      },
+    });
+    return { group: el('label', { cls: 'tg' }, label, input), input };
+  }
+
+  function makePresetSelect(aria, slot, key) {
+    const select = el('select', {
+      cls: 'sel',
+      'aria-label': aria,
+      on: {
+        change: () => {
+          config[key] = select.value || KEEP_PRESET;
+          saveConfig();
+          if (config.enabled && !isPauseActive() && evaluateSchedule(new Date()).slot === slot) {
+            applyThemeForSlot(slot, 'preset-change');
+          }
+          refreshMountedPanel();
+        },
+      },
+    });
+    return select;
+  }
+
+  function syncPresetSelect(selectEl, mode, selected) {
+    const presets = getPresetCatalog(mode);
+    const opts = [{ value: KEEP_PRESET, label: mode === 'light' ? 'Current Light Preset' : 'Current Dark Preset' }];
+    for (const name of presets) opts.push({ value: name, label: name });
+    if (selected && !opts.some((o) => o.value === selected)) opts.push({ value: selected, label: selected });
+
+    const sig = opts.map((o) => o.value).join('\0');
+    if (selectEl._sig !== sig) {
+      selectEl._sig = sig;
+      selectEl.textContent = '';
+      for (const o of opts) {
+        const node = document.createElement('option');
+        node.value = o.value;
+        node.textContent = o.label;
+        selectEl.appendChild(node);
+      }
+    }
+    if (selectEl.value !== selected) selectEl.value = selected;
   }
 
   function buildPanel() {
-    const section = document.createElement('div');
-    section.setAttribute(PANEL_ATTR, 'panel');
-    section.className = 'space-y-2';
+    const badgeText = el('span');
+    const badge = el('span', { cls: 'bdg' }, el('span', { cls: 'dot' }), badgeText);
 
-    // Header
-    const header = document.createElement('div');
-    header.setAttribute(PANEL_ATTR, 'header');
-
-    const title = document.createElement('h3');
-    title.setAttribute(PANEL_ATTR, 'title');
-    title.textContent = 'Scheduled Theme';
-
-    const badge = document.createElement('span');
-    badge.setAttribute(PANEL_ATTR, 'badge');
-    const dot = document.createElement('span');
-    dot.setAttribute(PANEL_ATTR, 'dot');
-    const badgeText = document.createElement('span');
-    badge.appendChild(dot);
-    badge.appendChild(badgeText);
-
-    header.appendChild(title);
-    header.appendChild(badge);
-    section.appendChild(header);
-
-    // Card
-    const card = document.createElement('div');
-    card.setAttribute(PANEL_ATTR, 'card');
-    section.appendChild(card);
-
-    // Row 1: Master Enable Switch
-    const rEnable = document.createElement('div');
-    rEnable.setAttribute(PANEL_ATTR, 'row');
-    const rEnableL = document.createElement('div');
-    rEnableL.setAttribute(PANEL_ATTR, 'label-col');
-    const rEnableTitle = document.createElement('span');
-    rEnableTitle.setAttribute(PANEL_ATTR, 'label');
-    rEnableTitle.textContent = 'Automatic theme schedule';
-    const rEnableDesc = document.createElement('span');
-    rEnableDesc.setAttribute(PANEL_ATTR, 'desc');
-    rEnableL.appendChild(rEnableTitle);
-    rEnableL.appendChild(rEnableDesc);
-    const rEnableC = document.createElement('div');
-    rEnableC.setAttribute(PANEL_ATTR, 'control-col');
-    const enableToggle = createToggle('Enable automatic theme schedule', () => {
+    const enableToggle = makeToggle('Enable automatic theme schedule', () => {
+      endStartupHydration();
       config.enabled = !config.enabled;
       if (config.enabled) clearPause(false);
       saveConfig();
-      if (config.enabled) {
-        checkSchedule('enable');
-      } else {
-        scheduleUiRefresh();
-      }
+      if (config.enabled) reconcile('enable');
+      else { scheduleNextBoundary(); refreshMountedPanel(); }
     });
-    rEnableC.appendChild(enableToggle);
-    rEnable.appendChild(rEnableL);
-    rEnable.appendChild(rEnableC);
-    card.appendChild(rEnable);
+    const rEnable = makeRow('Automatic theme schedule', '', enableToggle);
 
-    // Row 2: Schedule Times
-    const rTime = document.createElement('div');
-    rTime.setAttribute(PANEL_ATTR, 'row');
-    const rTimeL = document.createElement('div');
-    rTimeL.setAttribute(PANEL_ATTR, 'label-col');
-    const rTimeTitle = document.createElement('span');
-    rTimeTitle.setAttribute(PANEL_ATTR, 'label');
-    rTimeTitle.textContent = 'Schedule';
-    const rTimeDesc = document.createElement('span');
-    rTimeDesc.setAttribute(PANEL_ATTR, 'desc');
-    rTimeL.appendChild(rTimeTitle);
-    rTimeL.appendChild(rTimeDesc);
+    const dayField = makeTimeField('Day', 'Daytime start', 'dayStart');
+    const nightField = makeTimeField('Night', 'Nighttime start', 'nightStart');
+    const rTime = makeRow('Schedule', '', dayField.group, nightField.group);
 
-    const rTimeC = document.createElement('div');
-    rTimeC.setAttribute(PANEL_ATTR, 'control-col');
+    const daySelect = makePresetSelect('Day theme preset', 'day', 'dayPreset');
+    const rDay = makeRow('Day theme (Light)', 'Theme applied during daytime hours.', daySelect);
 
-    const dayGroup = document.createElement('label');
-    dayGroup.setAttribute(PANEL_ATTR, 'time-group');
-    dayGroup.appendChild(document.createTextNode('Day'));
-    const dayInput = document.createElement('input');
-    dayInput.type = 'time';
-    dayInput.setAttribute(PANEL_ATTR, 'time-input');
-    dayInput.setAttribute('aria-label', 'Daytime start');
-    dayGroup.appendChild(dayInput);
+    const nightSelect = makePresetSelect('Night theme preset', 'night', 'nightPreset');
+    const rNight = makeRow('Night theme (Dark)', 'Theme applied during nighttime hours.', nightSelect);
 
-    const nightGroup = document.createElement('label');
-    nightGroup.setAttribute(PANEL_ATTR, 'time-group');
-    nightGroup.appendChild(document.createTextNode('Night'));
-    const nightInput = document.createElement('input');
-    nightInput.type = 'time';
-    nightInput.setAttribute(PANEL_ATTR, 'time-input');
-    nightInput.setAttribute('aria-label', 'Nighttime start');
-    nightGroup.appendChild(nightInput);
-
-    rTimeC.appendChild(dayGroup);
-    rTimeC.appendChild(nightGroup);
-    rTime.appendChild(rTimeL);
-    rTime.appendChild(rTimeC);
-    card.appendChild(rTime);
-
-    // Row 3: Day Theme Preset
-    const rDayPreset = document.createElement('div');
-    rDayPreset.setAttribute(PANEL_ATTR, 'row');
-    const rDayL = document.createElement('div');
-    rDayL.setAttribute(PANEL_ATTR, 'label-col');
-    const rDayTitle = document.createElement('span');
-    rDayTitle.setAttribute(PANEL_ATTR, 'label');
-    rDayTitle.textContent = 'Day theme (Light)';
-    const rDayDesc = document.createElement('span');
-    rDayDesc.setAttribute(PANEL_ATTR, 'desc');
-    rDayDesc.textContent = 'Theme applied during daytime hours.';
-    rDayL.appendChild(rDayTitle);
-    rDayL.appendChild(rDayDesc);
-    const rDayC = document.createElement('div');
-    rDayC.setAttribute(PANEL_ATTR, 'control-col');
-    const daySelect = document.createElement('select');
-    daySelect.setAttribute(PANEL_ATTR, 'select');
-    daySelect.setAttribute('aria-label', 'Day theme preset');
-    rDayC.appendChild(daySelect);
-    rDayPreset.appendChild(rDayL);
-    rDayPreset.appendChild(rDayC);
-    card.appendChild(rDayPreset);
-
-    // Row 4: Night Theme Preset
-    const rNightPreset = document.createElement('div');
-    rNightPreset.setAttribute(PANEL_ATTR, 'row');
-    const rNightL = document.createElement('div');
-    rNightL.setAttribute(PANEL_ATTR, 'label-col');
-    const rNightTitle = document.createElement('span');
-    rNightTitle.setAttribute(PANEL_ATTR, 'label');
-    rNightTitle.textContent = 'Night theme (Dark)';
-    const rNightDesc = document.createElement('span');
-    rNightDesc.setAttribute(PANEL_ATTR, 'desc');
-    rNightDesc.textContent = 'Theme applied during nighttime hours.';
-    rNightL.appendChild(rNightTitle);
-    rNightL.appendChild(rNightDesc);
-    const rNightC = document.createElement('div');
-    rNightC.setAttribute(PANEL_ATTR, 'control-col');
-    const nightSelect = document.createElement('select');
-    nightSelect.setAttribute(PANEL_ATTR, 'select');
-    nightSelect.setAttribute('aria-label', 'Night theme preset');
-    rNightC.appendChild(nightSelect);
-    rNightPreset.appendChild(rNightL);
-    rNightPreset.appendChild(rNightC);
-    card.appendChild(rNightPreset);
-
-    // Row 5: Manual Override Protection
-    const rOverride = document.createElement('div');
-    rOverride.setAttribute(PANEL_ATTR, 'row');
-    const rOverrideL = document.createElement('div');
-    rOverrideL.setAttribute(PANEL_ATTR, 'label-col');
-    const rOverrideTitle = document.createElement('span');
-    rOverrideTitle.setAttribute(PANEL_ATTR, 'label');
-    rOverrideTitle.textContent = 'Manual override protection';
-    const rOverrideDesc = document.createElement('span');
-    rOverrideDesc.setAttribute(PANEL_ATTR, 'desc');
-    rOverrideDesc.textContent =
-      'Pause auto-switching until the next scheduled time if you change the theme manually.';
-    rOverrideL.appendChild(rOverrideTitle);
-    rOverrideL.appendChild(rOverrideDesc);
-    const rOverrideC = document.createElement('div');
-    rOverrideC.setAttribute(PANEL_ATTR, 'control-col');
-    const overrideToggle = createToggle('Enable manual override protection', () => {
+    const overrideToggle = makeToggle('Enable manual override protection', () => {
+      endStartupHydration();
       config.manualOverrideProtection = !config.manualOverrideProtection;
       if (!config.manualOverrideProtection) clearPause(false);
       saveConfig();
-      if (!config.manualOverrideProtection && config.enabled) {
-        checkSchedule('override-disabled');
-      } else {
-        scheduleUiRefresh();
-      }
+      if (!config.manualOverrideProtection && config.enabled) reconcile('override-disabled');
+      else { scheduleNextBoundary(); refreshMountedPanel(); }
     });
-    rOverrideC.appendChild(overrideToggle);
-    rOverride.appendChild(rOverrideL);
-    rOverride.appendChild(rOverrideC);
-    card.appendChild(rOverride);
+    const rOverride = makeRow(
+      'Manual override protection',
+      'Pause auto-switching until the next scheduled time if you change the theme manually.',
+      overrideToggle
+    );
 
-    // Optional Pause Banner
-    const pauseBanner = document.createElement('div');
-    pauseBanner.setAttribute(PANEL_ATTR, 'pause-banner');
+    const pauseText = el('span');
+    const resumeBtn = el('button', {
+      type: 'button',
+      cls: 'btn',
+      'data-variant': 'link',
+      text: 'Resume schedule',
+      on: { click: () => { endStartupHydration(); clearPause(true); reconcile('resume'); } },
+    });
+    const pauseBanner = el('div', { cls: 'pb' }, pauseText, resumeBtn);
     pauseBanner.style.display = 'none';
-    const pauseText = document.createElement('span');
-    const resumeBtn = document.createElement('button');
-    resumeBtn.type = 'button';
-    resumeBtn.setAttribute(PANEL_ATTR, 'btn');
-    resumeBtn.setAttribute('data-variant', 'link');
-    resumeBtn.textContent = 'Resume schedule';
-    resumeBtn.addEventListener('click', () => {
-      clearPause(true);
-      checkSchedule('resume');
-    });
-    pauseBanner.appendChild(pauseText);
-    pauseBanner.appendChild(resumeBtn);
-    card.appendChild(pauseBanner);
 
-    // Row 6: Quick Action (Switch Now)
-    const rAction = document.createElement('div');
-    rAction.setAttribute(PANEL_ATTR, 'row');
-    const rActionL = document.createElement('div');
-    rActionL.setAttribute(PANEL_ATTR, 'label-col');
-    const rActionTitle = document.createElement('span');
-    rActionTitle.setAttribute(PANEL_ATTR, 'label');
-    rActionTitle.textContent = 'Quick switch';
-    const rActionDesc = document.createElement('span');
-    rActionDesc.setAttribute(PANEL_ATTR, 'desc');
-    rActionL.appendChild(rActionTitle);
-    rActionL.appendChild(rActionDesc);
-    const rActionC = document.createElement('div');
-    rActionC.setAttribute(PANEL_ATTR, 'control-col');
-    const switchBtn = document.createElement('button');
-    switchBtn.type = 'button';
-    switchBtn.setAttribute(PANEL_ATTR, 'btn');
-    switchBtn.addEventListener('click', handleSwitchNow);
-    rActionC.appendChild(switchBtn);
-    rAction.appendChild(rActionL);
-    rAction.appendChild(rActionC);
-    card.appendChild(rAction);
+    const switchBtn = el('button', { type: 'button', cls: 'btn', on: { click: handleSwitchNow } });
+    const rAction = makeRow('Quick switch', '', switchBtn);
 
-    // Input event handlers
-    dayInput.addEventListener('change', () => {
-      if (isValidTimeStr(dayInput.value)) {
-        config.dayStart = dayInput.value;
-        clearPause(false);
-        saveConfig();
-        checkSchedule('time-change');
-      }
-    });
+    const section = el(
+      'div',
+      { id: PANEL_ID, [PANEL_ATTR]: 'panel', cls: 'space-y-2' },
+      el('div', { cls: 'hd' }, el('h3', { cls: 'ttl', text: 'Scheduled Theme' }), badge),
+      el('div', { cls: 'card' }, rEnable.row, rTime.row, rDay.row, rNight.row, rOverride.row, pauseBanner, rAction.row)
+    );
 
-    nightInput.addEventListener('change', () => {
-      if (isValidTimeStr(nightInput.value)) {
-        config.nightStart = nightInput.value;
-        clearPause(false);
-        saveConfig();
-        checkSchedule('time-change');
-      }
-    });
+    const warnNode = el('span', { cls: 'warn', text: 'Day and Night start times should be different.' });
 
-    daySelect.addEventListener('change', () => {
-      config.dayPreset = daySelect.value || KEEP_PRESET;
-      saveConfig();
-      const sched = evaluateSchedule(new Date());
-      if (config.enabled && !isPauseActive() && sched.slot === 'day') {
-        applyThemeForSlot('day', 'preset-change');
-      }
-      scheduleUiRefresh();
-    });
-
-    nightSelect.addEventListener('change', () => {
-      config.nightPreset = nightSelect.value || KEEP_PRESET;
-      saveConfig();
-      const sched = evaluateSchedule(new Date());
-      if (config.enabled && !isPauseActive() && sched.slot === 'night') {
-        applyThemeForSlot('night', 'preset-change');
-      }
-      scheduleUiRefresh();
-    });
-
-    // Attach update helper directly on element
     section._updateUi = () => {
       const now = new Date();
       const sched = evaluateSchedule(now);
       const paused = config.enabled && isPauseActive(now.getTime());
-      const currentMode = getEffectiveCurrentMode();
+      const curMode = getEffectiveMode();
+      const muted = String(!config.enabled);
 
-      // Badge
       if (!config.enabled) {
-        badge.setAttribute('data-state', 'disabled');
-        badgeText.textContent = 'Disabled';
+        setAttr(badge, 'data-state', 'disabled');
+        setText(badgeText, 'Disabled');
+        setText(rEnable.desc, 'Only controls Antigravity theme. Windows system theme is never modified.');
       } else if (paused) {
-        badge.setAttribute('data-state', 'paused');
-        badgeText.textContent = `Paused until ${config.pausedLabel || sched.nextTimeStr} (${config.pausedReason || 'manual override'})`;
+        const until = config.pausedLabel || sched.nextTimeStr;
+        const why = config.pausedReason || 'manual override';
+        setAttr(badge, 'data-state', 'paused');
+        setText(badgeText, `Paused until ${until} (${why})`);
+        setText(rEnable.desc, `Auto-switching resumes at ${until}.`);
       } else {
-        badge.setAttribute('data-state', 'active');
-        badgeText.textContent = `Active · ${sched.slot === 'day' ? 'Day' : 'Night'}`;
+        setAttr(badge, 'data-state', 'active');
+        setText(badgeText, `Active · ${sched.slot === 'day' ? 'Day' : 'Night'}`);
+        setText(rEnable.desc, `Next switch: ${sched.nextSlot === 'day' ? 'Day (Light)' : 'Night (Dark)'} at ${sched.nextTimeStr}.`);
       }
+      setAttr(enableToggle, 'aria-checked', String(Boolean(config.enabled)));
 
-      // Row 1 description & switch
-      if (!config.enabled) {
-        rEnableDesc.textContent = 'Only controls Antigravity theme. Windows system theme is never modified.';
-      } else if (paused) {
-        rEnableDesc.textContent = `Auto-switching resumes at ${config.pausedLabel || sched.nextTimeStr}.`;
-      } else {
-        rEnableDesc.textContent = `Next switch: ${sched.nextSlot === 'day' ? 'Day (Light)' : 'Night (Dark)'} at ${sched.nextTimeStr}.`;
-      }
-      enableToggle.setAttribute('aria-checked', String(Boolean(config.enabled)));
+      for (const r of [rTime.row, rDay.row, rNight.row, rOverride.row]) setAttr(r, 'data-muted', muted);
+      if (document.activeElement !== dayField.input && dayField.input.value !== config.dayStart) dayField.input.value = config.dayStart;
+      if (document.activeElement !== nightField.input && nightField.input.value !== config.nightStart) nightField.input.value = config.nightStart;
 
-      // Row 2 times
-      rTime.setAttribute('data-muted', String(!config.enabled));
-      if (document.activeElement !== dayInput) dayInput.value = config.dayStart;
-      if (document.activeElement !== nightInput) nightInput.value = config.nightStart;
       if (sched.sameTimeWarning) {
-        rTimeDesc.textContent = '';
-        const w = document.createElement('span');
-        w.setAttribute(PANEL_ATTR, 'warn');
-        w.textContent = 'Day and Night start times should be different.';
-        rTimeDesc.appendChild(w);
+        if (rTime.desc.firstChild !== warnNode) { rTime.desc.textContent = ''; rTime.desc.appendChild(warnNode); }
       } else {
-        rTimeDesc.textContent = `Day ${config.dayStart}–${config.nightStart} · Night ${config.nightStart}–${config.dayStart}`;
+        setText(rTime.desc, `Day ${config.dayStart}–${config.nightStart} · Night ${config.nightStart}–${config.dayStart}`);
       }
 
-      // Row 3 & 4 presets
-      rDayPreset.setAttribute('data-muted', String(!config.enabled));
-      rNightPreset.setAttribute('data-muted', String(!config.enabled));
-      if (document.activeElement !== daySelect) {
-        populatePresetSelect(daySelect, 'light', config.dayPreset);
-      }
-      if (document.activeElement !== nightSelect) {
-        populatePresetSelect(nightSelect, 'dark', config.nightPreset);
-      }
+      if (document.activeElement !== daySelect) syncPresetSelect(daySelect, 'light', config.dayPreset);
+      if (document.activeElement !== nightSelect) syncPresetSelect(nightSelect, 'dark', config.nightPreset);
+      setAttr(overrideToggle, 'aria-checked', String(Boolean(config.manualOverrideProtection)));
 
-      // Row 5 override switch
-      rOverride.setAttribute('data-muted', String(!config.enabled));
-      overrideToggle.setAttribute('aria-checked', String(Boolean(config.manualOverrideProtection)));
-
-      // Pause banner
       if (paused) {
-        pauseBanner.style.display = 'flex';
-        pauseText.textContent = `Paused until ${config.pausedLabel || sched.nextTimeStr} (${config.pausedReason || 'manual override'})`;
-      } else {
+        if (pauseBanner.style.display !== 'flex') pauseBanner.style.display = 'flex';
+        setText(pauseText, `Paused until ${config.pausedLabel || sched.nextTimeStr} (${config.pausedReason || 'manual override'})`);
+      } else if (pauseBanner.style.display !== 'none') {
         pauseBanner.style.display = 'none';
       }
 
-      // Row 6 quick switch
-      const nextFlipLabel = currentMode === 'dark' ? 'Switch to Day Now' : 'Switch to Night Now';
-      switchBtn.textContent = nextFlipLabel;
-      rActionDesc.textContent = `Currently using ${currentMode === 'dark' ? 'Dark' : 'Light'} mode. Flip immediately between your configured Day and Night themes.`;
+      setText(switchBtn, curMode === 'dark' ? 'Switch to Day Now' : 'Switch to Night Now');
+      setText(rAction.desc, `Currently using ${curMode === 'dark' ? 'Dark' : 'Light'} mode. Flip immediately between your configured Day and Night themes.`);
     };
 
     return section;
   }
 
   function findInsertAnchor(container) {
-    // Insert right before the "Advanced" collapsible block if present
-    const children = Array.from(container.children);
-    for (const child of children) {
+    for (const child of container.children) {
       if (child.getAttribute?.(PANEL_ATTR) === 'panel') continue;
       const btn = child.querySelector?.('button');
-      if (btn && (btn.textContent || '').trim() === 'Advanced') {
-        return child;
-      }
+      if (btn && (btn.textContent || '').trim() === 'Advanced') return child;
     }
     return null;
   }
 
-  function mountOrUpdatePanel() {
-    const container = findAppearanceContainer();
-    const existingPanels = Array.from(document.querySelectorAll(`[${PANEL_ATTR}="panel"]`));
+  function unmountPanel() {
+    if (mountedPanel?.isConnected) mountedPanel.remove();
+    mountedPanel = mountedContainer = mountedAnchor = null;
+  }
 
-    if (!container) {
-      // Remove any detached/stale panels when navigating away
-      for (const el of existingPanels) {
-        if (!el.isConnected) continue;
-        el.remove();
-      }
+  const isMountedValid = () =>
+    Boolean(
+      mountedPanel &&
+      mountedContainer &&
+      mountedAnchor &&
+      mountedPanel.isConnected &&
+      mountedPanel.parentElement === mountedContainer &&
+      isAnchorValid(mountedAnchor, mountedContainer)
+    );
+
+  function refreshMountedPanel() {
+    if (!mountedPanel?.isConnected || paintQueued) return;
+    paintQueued = true;
+    nextFrame(() => {
+      paintQueued = false;
+      if (isMountedValid()) mountedPanel._updateUi();
+      else if (mountedPanel) { unmountPanel(); scheduleProbe(true); }
+    });
+  }
+
+  function probeAndMount() {
+    if (!storageReady || isMountedValid()) return;
+    const target = findAppearanceTarget();
+    const existing = document.querySelectorAll(`[${PANEL_ATTR}="panel"]`);
+
+    if (!target) {
+      for (const n of existing) if (n.isConnected) n.remove();
+      mountedPanel = mountedContainer = mountedAnchor = null;
       return;
     }
 
+    const { container, anchor } = target;
     injectStyles();
-    harvestDynamicPresetsFromPage(container);
+    harvestDynamicPresets(container);
 
-    // Deduplicate: keep at most one panel inside the active Appearance container
-    let panel = existingPanels.find((el) => el.parentElement === container) || null;
-    for (const el of existingPanels) {
-      if (el !== panel) el.remove();
+    let panel = null;
+    for (const n of existing) {
+      if (!panel && n.parentElement === container) panel = n;
+      else n.remove();
     }
 
     if (!panel) {
       panel = buildPanel();
-      const anchor = findInsertAnchor(container);
-      if (anchor && anchor.parentElement === container) {
-        container.insertBefore(panel, anchor);
-      } else {
-        container.appendChild(panel);
-      }
+      const before = findInsertAnchor(container);
+      if (before && before.parentElement === container) container.insertBefore(panel, before);
+      else container.appendChild(panel);
     }
 
-    if (typeof panel._updateUi === 'function') {
-      panel._updateUi();
-    }
+    mountedContainer = container;
+    mountedAnchor = anchor;
+    mountedPanel = panel;
+    panel._updateUi();
   }
 
-  function scheduleUiRefresh() {
-    if (uiRenderQueued) return;
-    uiRenderQueued = true;
-    const run = () => {
-      uiRenderQueued = false;
-      mountOrUpdatePanel();
-    };
-    if (typeof window.requestAnimationFrame === 'function') {
-      window.requestAnimationFrame(run);
-    } else {
-      setTimeout(run, 16);
+  function scheduleProbe(immediate = false) {
+    if (immediate) {
+      if (probeTimer) { clearTimeout(probeTimer); probeTimer = null; }
+      if (probeRafQueued) return;
+      probeRafQueued = true;
+      nextFrame(() => { probeRafQueued = false; probeAndMount(); });
+      return;
     }
+    if (probeTimer || probeRafQueued) return;
+    probeTimer = setTimeout(() => { probeTimer = null; probeAndMount(); }, PROBE_THROTTLE_MS);
   }
 
-  // ---------------------------------------------------------------------------
-  // Lifecycle & Bootstrap
-  // ---------------------------------------------------------------------------
+  function scheduleContainerSync() {
+    if (containerSyncQueued) return;
+    containerSyncQueued = true;
+    nextFrame(() => {
+      containerSyncQueued = false;
+      if (!isMountedValid()) { unmountPanel(); scheduleProbe(true); return; }
+      harvestDynamicPresets(mountedContainer);
+      mountedPanel._updateUi();
+    });
+  }
+
+  // Lifecycle & parallel bootstrap
   function startDomObserver() {
     const target = document.body || document.documentElement;
     if (!target || typeof MutationObserver !== 'function') return;
 
-    const observer = new MutationObserver((mutations) => {
-      // Ignore mutations solely inside our own panel
-      let relevant = false;
-      for (const m of mutations) {
-        const node = m.target;
-        if (node && node.closest && node.closest(`[${PANEL_ATTR}="panel"]`)) {
-          continue;
+    new MutationObserver((mutations) => {
+      if (mountedPanel) {
+        if (!isMountedValid()) { unmountPanel(); scheduleProbe(true); return; }
+        for (let i = 0; i < mutations.length; i++) {
+          const node = mutations[i].target;
+          if (node && mountedContainer.contains(node) && !mountedPanel.contains(node)) {
+            scheduleContainerSync();
+            break;
+          }
         }
-        relevant = true;
-        break;
+        return;
       }
-      if (relevant) {
-        scheduleUiRefresh();
+      for (let i = 0; i < mutations.length; i++) {
+        if (mutations[i].addedNodes.length || mutations[i].removedNodes.length) {
+          scheduleProbe(false);
+          break;
+        }
       }
-    });
+    }).observe(target, { childList: true, subtree: true });
 
-    observer.observe(target, { childList: true, subtree: true });
+    const fastProbe = (e) => {
+      if (mountedPanel && e?.target && mountedPanel.contains(e.target)) return;
+      scheduleProbe(true);
+    };
+    document.addEventListener('click', fastProbe, { capture: true, passive: true });
+    window.addEventListener('popstate', fastProbe, { passive: true });
+    window.addEventListener('hashchange', fastProbe, { passive: true });
   }
 
-  async function bootstrap() {
-    await loadConfig();
-    startDomObserver();
-    scheduleUiRefresh();
+  function tryRunStartupReconcile() {
+    if (startupDone || !storageReady || !providers) return;
+    startupDone = true;
+    startupHydrating = true;
 
-    // Wait for React tree & SettingsSyncedStateProvider to mount
-    let attempts = 0;
-    const waitProviders = setInterval(() => {
-      attempts++;
+    const onInput = () => endStartupHydration();
+    window.addEventListener('pointerdown', onInput, { capture: true, passive: true });
+    window.addEventListener('keydown', onInput, { capture: true, passive: true });
+    stopInputListeners = () => {
+      window.removeEventListener('pointerdown', onInput, { capture: true });
+      window.removeEventListener('keydown', onInput, { capture: true });
+    };
+
+    reconcile('startup');
+    hydrationTimer = setTimeout(() => {
+      const stillHydrating = startupHydrating;
+      endStartupHydration();
+      if (stillHydrating && config.enabled && !isPauseActive()) reconcile('startup-confirm');
+    }, 1800);
+  }
+
+  function startProviderDiscovery() {
+    const delays = [16, 32, 64, 120, 250, 500, 1000];
+    let attempt = 0;
+    const step = () => {
       if (ensureProviders()) {
-        clearInterval(waitProviders);
-        // Startup catch-up check (delayed slightly to let initial hydration settle)
-        setTimeout(() => checkSchedule('startup'), 350);
-        // Confirmation pass after server config hydration
-        setTimeout(() => checkSchedule('startup-confirm'), 2200);
-        scheduleUiRefresh();
-      } else if (attempts >= 60) {
-        clearInterval(waitProviders);
+        tryRunStartupReconcile();
+        refreshMountedPanel();
+        return;
       }
-    }, 250);
+      if (attempt < 16) setTimeout(step, delays[Math.min(attempt++, delays.length - 1)]);
+    };
+    step();
+  }
 
-    // Periodic schedule ticker + sleep/wake drift catch-up
-    setInterval(() => {
-      const nowMs = Date.now();
-      const wokeFromSleep = nowMs - lastTickMs > POLL_INTERVAL_MS * 2 + 5000;
-      checkSchedule(wokeFromSleep ? 'wake' : 'tick');
-    }, POLL_INTERVAL_MS);
+  function bootstrap() {
+    void loadConfig().then(() => {
+      if (providers) tryRunStartupReconcile();
+      else scheduleNextBoundary();
+      scheduleProbe(true);
+      refreshMountedPanel();
+    });
 
-    // Window focus & visibility catch-up
-    window.addEventListener('focus', () => checkSchedule('focus'));
+    startDomObserver();
+    startProviderDiscovery();
+
+    const onResume = (reason) => {
+      if (!providers && ensureProviders() && !startupDone) {
+        tryRunStartupReconcile();
+        return;
+      }
+      reconcile(reason);
+    };
+    window.addEventListener('focus', () => onResume('focus'));
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) {
-        checkSchedule('visibility');
-      }
+      if (!document.hidden) onResume('visibility');
     });
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => void bootstrap(), { once: true });
+    document.addEventListener('DOMContentLoaded', bootstrap, { once: true });
   } else {
-    void bootstrap();
+    bootstrap();
   }
 })();

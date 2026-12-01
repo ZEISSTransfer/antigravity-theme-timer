@@ -91,51 +91,57 @@ function Assert-AntigravityNotRunning {
 function Find-JsonObjectSpan {
     param([string]$Json, [int]$SearchStart, [int]$SearchEnd, [string]$KeyName)
     $token = '"' + $KeyName + '"'
+    $outerChars = [char[]]@('"', '{', '}')
+    $strChars   = [char[]]@('\', '"')
     $i = $SearchStart
     $depth = 0
-    $inStr = $false
-    $escaped = $false
+
     while ($i -le $SearchEnd) {
-        $ch = $Json[$i]
-        if ($inStr) {
-            if ($escaped) { $escaped = $false }
-            elseif ($ch -eq '\') { $escaped = $true }
-            elseif ($ch -eq '"') { $inStr = $false }
-            $i++; continue
-        }
-        if ($ch -eq '"') {
-            if ($depth -eq 1 -and ($i + $token.Length) -le $SearchEnd -and $Json.Substring($i, $token.Length) -eq $token) {
-                $j = $i + $token.Length
+        $next = $Json.IndexOfAny($outerChars, $i, $SearchEnd - $i + 1)
+        if ($next -lt 0) { break }
+        $ch = $Json[$next]
+        $i = $next
+
+        if ($ch -eq '{') { $depth++; $i++; continue }
+        if ($ch -eq '}') { $depth--; if ($depth -le 0) { break }; $i++; continue }
+
+        if ($depth -eq 1 -and ($i + $token.Length - 1) -le $SearchEnd -and
+            [string]::CompareOrdinal($Json, $i, $token, 0, $token.Length) -eq 0) {
+            $j = $i + $token.Length
+            while ($j -le $SearchEnd -and [char]::IsWhiteSpace($Json[$j])) { $j++ }
+            if ($j -le $SearchEnd -and $Json[$j] -eq ':') {
+                $j++
                 while ($j -le $SearchEnd -and [char]::IsWhiteSpace($Json[$j])) { $j++ }
-                if ($j -le $SearchEnd -and $Json[$j] -eq ':') {
-                    $j++
-                    while ($j -le $SearchEnd -and [char]::IsWhiteSpace($Json[$j])) { $j++ }
-                    if ($j -le $SearchEnd -and $Json[$j] -eq '{') {
-                        $objStart = $j; $objDepth = 0; $objStr = $false; $objEsc = $false
-                        while ($j -le $SearchEnd) {
-                            $c2 = $Json[$j]
-                            if ($objStr) {
-                                if ($objEsc) { $objEsc = $false }
-                                elseif ($c2 -eq '\') { $objEsc = $true }
-                                elseif ($c2 -eq '"') { $objStr = $false }
-                            } else {
-                                if ($c2 -eq '"') { $objStr = $true }
-                                elseif ($c2 -eq '{') { $objDepth++ }
-                                elseif ($c2 -eq '}') {
-                                    $objDepth--
-                                    if ($objDepth -eq 0) { return @{ Start = $objStart; End = $j } }
-                                }
+                if ($j -le $SearchEnd -and $Json[$j] -eq '{') {
+                    $objStart = $j; $objDepth = 1; $j++
+                    while ($j -le $SearchEnd -and $objDepth -gt 0) {
+                        $k = $Json.IndexOfAny($outerChars, $j, $SearchEnd - $j + 1)
+                        if ($k -lt 0) { break }
+                        $c2 = $Json[$k]
+                        if ($c2 -eq '{') { $objDepth++; $j = $k + 1 }
+                        elseif ($c2 -eq '}') {
+                            $objDepth--
+                            if ($objDepth -eq 0) { return @{ Start = $objStart; End = $k } }
+                            $j = $k + 1
+                        } else {
+                            $j = $k + 1
+                            while ($j -le $SearchEnd) {
+                                $s = $Json.IndexOfAny($strChars, $j, $SearchEnd - $j + 1)
+                                if ($s -lt 0) { $j = $SearchEnd + 1; break }
+                                if ($Json[$s] -eq '\') { $j = $s + 2 } else { $j = $s + 1; break }
                             }
-                            $j++
                         }
                     }
                 }
             }
-            $inStr = $true; $i++; continue
         }
-        if ($ch -eq '{') { $depth++ }
-        elseif ($ch -eq '}') { $depth--; if ($depth -le 0) { break } }
+
         $i++
+        while ($i -le $SearchEnd) {
+            $s = $Json.IndexOfAny($strChars, $i, $SearchEnd - $i + 1)
+            if ($s -lt 0) { $i = $SearchEnd + 1; break }
+            if ($Json[$s] -eq '\') { $i = $s + 2 } else { $i = $s + 1; break }
+        }
     }
     return $null
 }
@@ -145,25 +151,43 @@ function Test-AsarPatched {
     $fs = [System.IO.File]::OpenRead($AsarPath)
     try {
         $br = New-Object System.IO.BinaryReader($fs)
-        $null = $br.ReadUInt32()
+        $p1 = $br.ReadUInt32()
         $headerSize = $br.ReadUInt32()
         $null = $br.ReadUInt32()
         $jsonLen = $br.ReadUInt32()
-        $headerJson = [System.Text.Encoding]::UTF8.GetString($br.ReadBytes($jsonLen))
+        if ($p1 -ne 4 -or $jsonLen -le 0 -or $headerSize -lt ($jsonLen + 8)) {
+            throw "Invalid ASAR header in $AsarPath"
+        }
+        $jsonBytes = $br.ReadBytes($jsonLen)
+        if ($jsonBytes.Length -ne $jsonLen) {
+            throw "Truncated ASAR header in $AsarPath"
+        }
+        $headerJson = [System.Text.Encoding]::UTF8.GetString($jsonBytes)
         $dataOffset = [int64](8 + $headerSize)
+        if ($dataOffset -gt $fs.Length) {
+            throw "Truncated ASAR payload in $AsarPath"
+        }
 
         $rootFiles = Find-JsonObjectSpan -Json $headerJson -SearchStart 0 -SearchEnd ($headerJson.Length - 1) -KeyName 'files'
-        if (-not $rootFiles) { return $false }
+        if (-not $rootFiles) { throw "Invalid ASAR structure: missing root 'files' in $AsarPath" }
         $distObj = Find-JsonObjectSpan -Json $headerJson -SearchStart $rootFiles.Start -SearchEnd $rootFiles.End -KeyName 'dist'
-        if (-not $distObj) { return $false }
+        if (-not $distObj) { throw "Invalid ASAR structure: missing 'dist' in $AsarPath" }
         $distFiles = Find-JsonObjectSpan -Json $headerJson -SearchStart $distObj.Start -SearchEnd $distObj.End -KeyName 'files'
-        if (-not $distFiles) { return $false }
+        if (-not $distFiles) { throw "Invalid ASAR structure: missing 'dist/files' in $AsarPath" }
         $preload = Find-JsonObjectSpan -Json $headerJson -SearchStart $distFiles.Start -SearchEnd $distFiles.End -KeyName 'preload.js'
-        if (-not $preload) { return $false }
+        if (-not $preload) { throw "Invalid ASAR structure: missing 'dist/preload.js' in $AsarPath" }
 
         $entry = $headerJson.Substring($preload.Start, $preload.End - $preload.Start + 1) | ConvertFrom-Json
-        $null = $fs.Seek($dataOffset + [int64]$entry.offset, [System.IO.SeekOrigin]::Begin)
-        $buf = $br.ReadBytes([int]$entry.size)
+        $offset = [int64]$entry.offset
+        $size   = [int]$entry.size
+        if ($offset -lt 0 -or $size -lt 0 -or ($dataOffset + $offset + $size) -gt $fs.Length) {
+            throw "Truncated or out-of-range dist/preload.js entry in $AsarPath"
+        }
+        $null = $fs.Seek($dataOffset + $offset, [System.IO.SeekOrigin]::Begin)
+        $buf = $br.ReadBytes($size)
+        if ($buf.Length -ne $size) {
+            throw "Short read while reading dist/preload.js in $AsarPath (expected $size B, got $($buf.Length) B)"
+        }
         $txt = [System.Text.Encoding]::UTF8.GetString($buf)
         return $txt.Contains($MARKER_START)
     } finally {
@@ -209,9 +233,15 @@ try {
 
     if (Test-Path -LiteralPath $bakPath) {
         if ($isPatched) {
+            if (Test-AsarPatched -AsarPath $bakPath) {
+                throw "resources\app.asar.bak itself contains a patch marker and cannot cleanly restore the original binary. Please reinstall Antigravity."
+            }
             Assert-AntigravityNotRunning -TargetDir $agDir -AllowClose:$ForceClose
             Write-Host "[*] Restoring original resources\app.asar from backup..." -ForegroundColor Cyan
             [System.IO.File]::Copy($bakPath, $asarPath, $true)
+            if (Test-AsarPatched -AsarPath $asarPath) {
+                throw "Restore verification failed: resources\app.asar still appears patched."
+            }
             Remove-Item -LiteralPath $bakPath -Force
             Write-Host "[OK] Original resources\app.asar restored byte-for-byte." -ForegroundColor Green
         } else {

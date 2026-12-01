@@ -55,79 +55,123 @@ function Resolve-AntigravityDir {
 function Find-JsonObjectSpan {
     param([string]$Json, [int]$SearchStart, [int]$SearchEnd, [string]$KeyName)
     $token = '"' + $KeyName + '"'
+    $outerChars = [char[]]@('"', '{', '}')
+    $strChars   = [char[]]@('\', '"')
     $i = $SearchStart
     $depth = 0
-    $inStr = $false
-    $escaped = $false
+
     while ($i -le $SearchEnd) {
-        $ch = $Json[$i]
-        if ($inStr) {
-            if ($escaped) { $escaped = $false }
-            elseif ($ch -eq '\') { $escaped = $true }
-            elseif ($ch -eq '"') { $inStr = $false }
-            $i++; continue
-        }
-        if ($ch -eq '"') {
-            if ($depth -eq 1 -and ($i + $token.Length) -le $SearchEnd -and $Json.Substring($i, $token.Length) -eq $token) {
-                $j = $i + $token.Length
+        $next = $Json.IndexOfAny($outerChars, $i, $SearchEnd - $i + 1)
+        if ($next -lt 0) { break }
+        $ch = $Json[$next]
+        $i = $next
+
+        if ($ch -eq '{') { $depth++; $i++; continue }
+        if ($ch -eq '}') { $depth--; if ($depth -le 0) { break }; $i++; continue }
+
+        if ($depth -eq 1 -and ($i + $token.Length - 1) -le $SearchEnd -and
+            [string]::CompareOrdinal($Json, $i, $token, 0, $token.Length) -eq 0) {
+            $j = $i + $token.Length
+            while ($j -le $SearchEnd -and [char]::IsWhiteSpace($Json[$j])) { $j++ }
+            if ($j -le $SearchEnd -and $Json[$j] -eq ':') {
+                $j++
                 while ($j -le $SearchEnd -and [char]::IsWhiteSpace($Json[$j])) { $j++ }
-                if ($j -le $SearchEnd -and $Json[$j] -eq ':') {
-                    $j++
-                    while ($j -le $SearchEnd -and [char]::IsWhiteSpace($Json[$j])) { $j++ }
-                    if ($j -le $SearchEnd -and $Json[$j] -eq '{') {
-                        $objStart = $j; $objDepth = 0; $objStr = $false; $objEsc = $false
-                        while ($j -le $SearchEnd) {
-                            $c2 = $Json[$j]
-                            if ($objStr) {
-                                if ($objEsc) { $objEsc = $false }
-                                elseif ($c2 -eq '\') { $objEsc = $true }
-                                elseif ($c2 -eq '"') { $objStr = $false }
-                            } else {
-                                if ($c2 -eq '"') { $objStr = $true }
-                                elseif ($c2 -eq '{') { $objDepth++ }
-                                elseif ($c2 -eq '}') {
-                                    $objDepth--
-                                    if ($objDepth -eq 0) { return @{ Start = $objStart; End = $j } }
-                                }
+                if ($j -le $SearchEnd -and $Json[$j] -eq '{') {
+                    $objStart = $j; $objDepth = 1; $j++
+                    while ($j -le $SearchEnd -and $objDepth -gt 0) {
+                        $k = $Json.IndexOfAny($outerChars, $j, $SearchEnd - $j + 1)
+                        if ($k -lt 0) { break }
+                        $c2 = $Json[$k]
+                        if ($c2 -eq '{') { $objDepth++; $j = $k + 1 }
+                        elseif ($c2 -eq '}') {
+                            $objDepth--
+                            if ($objDepth -eq 0) { return @{ Start = $objStart; End = $k } }
+                            $j = $k + 1
+                        } else {
+                            $j = $k + 1
+                            while ($j -le $SearchEnd) {
+                                $s = $Json.IndexOfAny($strChars, $j, $SearchEnd - $j + 1)
+                                if ($s -lt 0) { $j = $SearchEnd + 1; break }
+                                if ($Json[$s] -eq '\') { $j = $s + 2 } else { $j = $s + 1; break }
                             }
-                            $j++
                         }
                     }
                 }
             }
-            $inStr = $true; $i++; continue
         }
-        if ($ch -eq '{') { $depth++ }
-        elseif ($ch -eq '}') { $depth--; if ($depth -le 0) { break } }
+
         $i++
+        while ($i -le $SearchEnd) {
+            $s = $Json.IndexOfAny($strChars, $i, $SearchEnd - $i + 1)
+            if ($s -lt 0) { $i = $SearchEnd + 1; break }
+            if ($Json[$s] -eq '\') { $i = $s + 2 } else { $i = $s + 1; break }
+        }
     }
     return $null
 }
 
-function Read-AsarFileByPath {
-    param([string]$AsarPath, [string[]]$PathSegments)
+function Read-AsarEntries {
+    <#
+    .SYNOPSIS
+        Opens an ASAR archive once and reads multiple path entries sharing the same parsed header.
+    #>
+    param([string]$AsarPath, [hashtable]$NamedPaths)
+    $results = @{}
     $fs = [System.IO.File]::OpenRead($AsarPath)
     try {
         $br = New-Object System.IO.BinaryReader($fs)
-        $null = $br.ReadUInt32()
+        $p1 = $br.ReadUInt32()
         $headerSize = $br.ReadUInt32()
         $null = $br.ReadUInt32()
         $jsonLen = $br.ReadUInt32()
-        $headerJson = [System.Text.Encoding]::UTF8.GetString($br.ReadBytes($jsonLen))
-        $dataOffset = [int64](8 + $headerSize)
-
-        $cur = @{ Start = 0; End = $headerJson.Length - 1 }
-        foreach ($seg in $PathSegments) {
-            $filesSpan = Find-JsonObjectSpan -Json $headerJson -SearchStart $cur.Start -SearchEnd $cur.End -KeyName 'files'
-            if (-not $filesSpan) { return $null }
-            $cur = Find-JsonObjectSpan -Json $headerJson -SearchStart $filesSpan.Start -SearchEnd $filesSpan.End -KeyName $seg
-            if (-not $cur) { return $null }
+        if ($p1 -ne 4 -or $jsonLen -le 0 -or $headerSize -lt ($jsonLen + 8)) {
+            throw "Invalid ASAR header in $AsarPath"
         }
+        $jsonBytes = $br.ReadBytes($jsonLen)
+        if ($jsonBytes.Length -ne $jsonLen) {
+            throw "Truncated ASAR header in $AsarPath"
+        }
+        $headerJson = [System.Text.Encoding]::UTF8.GetString($jsonBytes)
+        $dataOffset = [int64](8 + $headerSize)
+        if ($dataOffset -gt $fs.Length) {
+            throw "Truncated ASAR payload in $AsarPath"
+        }
+        $rootFiles = Find-JsonObjectSpan -Json $headerJson -SearchStart 0 -SearchEnd ($headerJson.Length - 1) -KeyName 'files'
 
-        $entry = $headerJson.Substring($cur.Start, $cur.End - $cur.Start + 1) | ConvertFrom-Json
-        $null = $fs.Seek($dataOffset + [int64]$entry.offset, [System.IO.SeekOrigin]::Begin)
-        $buf = $br.ReadBytes([int]$entry.size)
-        return [System.Text.Encoding]::UTF8.GetString($buf)
+        foreach ($name in $NamedPaths.Keys) {
+            $segments = $NamedPaths[$name]
+            if (-not $rootFiles -or $segments.Count -eq 0) {
+                $results[$name] = $null
+                continue
+            }
+            $cur = $rootFiles
+            $found = $true
+            for ($idx = 0; $idx -lt $segments.Count; $idx++) {
+                if ($idx -gt 0) {
+                    $cur = Find-JsonObjectSpan -Json $headerJson -SearchStart $cur.Start -SearchEnd $cur.End -KeyName 'files'
+                    if (-not $cur) { $found = $false; break }
+                }
+                $cur = Find-JsonObjectSpan -Json $headerJson -SearchStart $cur.Start -SearchEnd $cur.End -KeyName $segments[$idx]
+                if (-not $cur) { $found = $false; break }
+            }
+            if (-not $found) {
+                $results[$name] = $null
+                continue
+            }
+            $entry = $headerJson.Substring($cur.Start, $cur.End - $cur.Start + 1) | ConvertFrom-Json
+            $offset = [int64]$entry.offset
+            $size   = [int]$entry.size
+            if ($offset -lt 0 -or $size -lt 0 -or ($dataOffset + $offset + $size) -gt $fs.Length) {
+                throw "Truncated or out-of-range entry '$($segments -join '/')' in $AsarPath"
+            }
+            $null = $fs.Seek($dataOffset + $offset, [System.IO.SeekOrigin]::Begin)
+            $buf = $br.ReadBytes($size)
+            if ($buf.Length -ne $size) {
+                throw "Short read on entry '$($segments -join '/')' in $AsarPath"
+            }
+            $results[$name] = [System.Text.Encoding]::UTF8.GetString($buf)
+        }
+        return $results
     } finally {
         $fs.Close()
     }
@@ -139,18 +183,19 @@ try {
     $bakPath  = "$asarPath.bak"
     $hasBak   = Test-Path -LiteralPath $bakPath
 
-    # Read Antigravity version from top-level package.json inside app.asar
-    $appVersion = 'unknown'
-    $pkgText = Read-AsarFileByPath -AsarPath $asarPath -PathSegments @('package.json')
-    if ($pkgText) {
-        try { $appVersion = ($pkgText | ConvertFrom-Json).version } catch {}
+    $entries = Read-AsarEntries -AsarPath $asarPath -NamedPaths @{
+        pkg     = @('package.json')
+        preload = @('dist', 'preload.js')
     }
 
-    # Read dist/preload.js inside app.asar
-    $preloadText = Read-AsarFileByPath -AsarPath $asarPath -PathSegments @('dist', 'preload.js')
+    $appVersion = 'unknown'
+    if ($entries.pkg) {
+        try { $appVersion = ($entries.pkg | ConvertFrom-Json).version } catch {}
+    }
+
     $isPatched = $false
-    if ($preloadText) {
-        $isPatched = $preloadText.Contains($MARKER_START) -and $preloadText.Contains($MARKER_END)
+    if ($entries.preload) {
+        $isPatched = $entries.preload.Contains($MARKER_START) -and $entries.preload.Contains($MARKER_END)
     }
 
     Write-Host "Antigravity Directory : $agDir"
