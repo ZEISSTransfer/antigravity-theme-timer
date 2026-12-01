@@ -18,3 +18,8 @@ desktop.ini
 # Local secrets & environment files
 .env
 .env.*
+
+# Local social media posts & video production assets
+post/
+video/
+
