@@ -24,9 +24,13 @@ Automatically switch Antigravity between your preferred Light and Dark themes on
 
 ## Screenshots
 
+### Light Mode
+
 ![Scheduled Theme panel in Settings > Appearance (Light Mode)](./docs/appearance-light.png)
 
-> Tip: You can also add a dark-mode screenshot at `docs/appearance-dark.png` (see [`docs/README.md`](./docs/README.md)).
+### Dark Mode (with Manual Override Protection active)
+
+![Scheduled Theme panel in Settings > Appearance (Dark Mode)](./docs/appearance-dark.png)
 
 ---
 
@@ -100,7 +104,7 @@ antigravity-theme-timer/
 │   ├── install.ps1           # Auto-locate Antigravity, check process, .bak backup, idempotent ASAR patch
 │   ├── uninstall.ps1         # Byte-exact rollback from .bak (+ optional -CleanConfig)
 │   └── status.ps1            # Read-only status check (Installed / Not Installed / Overwritten)
-├── docs/                     # Screenshot placeholder directory
+├── docs/                     # UI screenshots (light & dark mode)
 ├── README.md                 # English documentation
 ├── README_CN.md              # Chinese documentation
 ├── LICENSE                   # MIT License

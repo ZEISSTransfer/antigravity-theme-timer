@@ -1,8 +1,6 @@
 # Screenshots
 
-Place live screenshots of the embedded **Scheduled Theme** panel in this directory so they render automatically in `README.md` and `README_CN.md`:
+UI previews of the embedded **Scheduled Theme** panel inside `Settings > Appearance`:
 
-- `appearance-light.png` — `Settings > Appearance` in Daytime / Light theme
-- `appearance-dark.png` — `Settings > Appearance` in Nighttime / Dark theme
-
-> Tip: Before committing screenshots to a public repository, verify that no personal account email, API key, or local username appears in the window chrome.
+- `appearance-light.png` — Daytime / Light theme
+- `appearance-dark.png` — Nighttime / Dark theme (showing active Manual Override Protection state)

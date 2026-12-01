@@ -24,9 +24,13 @@
 
 ## 界面预览
 
+### 浅色模式（Light Mode）
+
 ![Settings > Appearance 中的 Scheduled Theme 面板（浅色模式）](./docs/appearance-light.png)
 
-> 提示：你也可以在 `docs/appearance-dark.png` 补充一张夜间深色模式实机截图（详见 [`docs/README.md`](./docs/README.md)）。
+### 深色模式（Dark Mode · 含手动覆盖保护状态展示）
+
+![Settings > Appearance 中的 Scheduled Theme 面板（深色模式）](./docs/appearance-dark.png)
 
 ---
 
@@ -100,7 +104,7 @@ antigravity-theme-timer/
 │   ├── install.ps1           # 自动定位 Antigravity、进程检测、.bak 备份、幂等 ASAR 注入
 │   ├── uninstall.ps1         # 字节级恢复原始备份，支持 -CleanConfig 清理配置
 │   └── status.ps1            # 只读状态检查（已生效 / 未安装 / 已被更新覆盖）
-├── docs/                     # 截图目录（含说明）
+├── docs/                     # 界面效果截图（浅色与深色模式）
 ├── README.md                 # 英文主文档
 ├── README_CN.md              # 中文文档
 ├── LICENSE                   # MIT 开源协议
