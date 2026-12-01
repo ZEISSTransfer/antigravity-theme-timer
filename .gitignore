@@ -1,0 +1,20 @@
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Backups, Electron archives & temporary debug files
+*.bak
+*.orig
+*.tmp
+*.log
+*.asar
+*.asar.*
+
+# Local secrets & environment files
+.env
+.env.*
